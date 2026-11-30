@@ -2271,6 +2271,36 @@ export function isEliveForbiddenError(error: unknown): boolean {
   return error instanceof EliveApiError && error.status === 403;
 }
 
+export async function fetchEliveReportRange(
+  startDate: string,
+  endDate: string,
+  days: string[],
+): Promise<Map<string, { plans: DailyPlan[]; trucks: Truck[] }>> {
+  const query = new URLSearchParams({ startDate, endDate });
+  const data = await fetchApiRequest(`/api/reports/daily-plans?${query.toString()}`, { method: 'GET' });
+  if (data?.success !== true || data.startDate !== startDate || data.endDate !== endDate || !Array.isArray(data.actual)) {
+    throw new Error('Report response is incomplete.');
+  }
+  const reports = new Map<string, { plans: DailyPlan[]; trucks: Truck[] }>();
+  const actualById = new Map<string, any[][]>();
+  for (const row of data.actual.slice(1)) {
+    const id = String(row[0] || '').trim();
+    const rows = actualById.get(id) || [];
+    rows.push(row);
+    actualById.set(id, rows);
+  }
+  for (const date of days) {
+    const day = data.days?.[date];
+    if (!Array.isArray(day?.rows) || !Array.isArray(day?.plan)) {
+      throw new Error(`Report data is incomplete for ${date}.`);
+    }
+    const ids = new Set<string>(day.plan.slice(1).map((row: any[]) => String(row[0] || '').trim()));
+    const actual = [data.actual[0] || [], ...Array.from(ids).flatMap(id => actualById.get(id) || [])];
+    reports.set(date, { plans: day.rows.map(mapDailyPlan), trucks: await fetchTrucksFromSheets({ plan: day.plan, actual }) });
+  }
+  return reports;
+}
+
 export async function fetchEliveDashboardData(
   date?: string,
   forceRefresh = false
