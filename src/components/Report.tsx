@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Truck } from '../types';
-import { fetchDailyPlans, fetchEliveDashboardData } from '../lib/sheets';
+import { fetchEliveReportRange } from '../lib/sheets';
 
 interface ReportProps { trucks: Truck[]; selectedDate?: string; }
 type Kind = 'SUMMARY' | 'EARLY' | 'ONTIME' | 'LATE' | 'DWELL' | 'POINT' | 'ROUTE' | 'SUPPLIER';
@@ -456,16 +456,15 @@ export default function Report({ trucks, selectedDate = '' }: ReportProps) {
     const token = ++generation.current; const rows: ReportRow[] = [];
     setLoading(true); setError(''); setProgress(''); setProgressPercent(0);
     try {
-      for (let index = 0; index < days.length; index++) {
-        if (token !== generation.current) return;
-        const date = days[index]; setProgress(`กำลังโหลด ${index + 1}/${days.length} วัน · ${date}`); setProgressPercent(Math.round(index / days.length * 100));
-        const [dashboard, plans] = await Promise.all([fetchEliveDashboardData(date, false), fetchDailyPlans(date)]);
-        setProgressPercent(Math.round((index + 1) / days.length * 100));
-        if (token !== generation.current) return;
-        if (!dashboard || !Array.isArray(dashboard.trucks) || !plans || !Array.isArray(plans.rows)) throw new Error(`ข้อมูลวันที่ ${date} ไม่สมบูรณ์`);
-        const actualById = new Map(dashboard.trucks.map(truck => [upper(truck.id), truck]));
+      setProgress(`กำลังโหลดรายงาน ${days.length} วัน`);
+      const reportDays = await fetchEliveReportRange(startDate, endDate, days);
+      if (token !== generation.current) return;
+      for (const date of days) {
+        const day = reportDays.get(date);
+        if (!day) throw new Error(`ข้อมูลวันที่ ${date} ไม่สมบูรณ์`);
+        const actualById = new Map(day.trucks.map(truck => [upper(truck.id), truck]));
         const usedIds = new Set<string>();
-        for (const plan of plans.rows) {
+        for (const plan of day.plans) {
           const planProject = upper(plan.project);
                       if (selectedKind === 'DWELL' && planProject !== 'INBOUND') continue;
             if (selectedKind !== 'DWELL' && selectedProjects.length && !selectedProjects.includes('ทั้งหมด') && !selectedProjects.includes(planProject)) continue;
@@ -487,6 +486,7 @@ export default function Report({ trucks, selectedDate = '' }: ReportProps) {
           if (plannedAt !== null && plannedAt >= rangeStart && plannedAt <= rangeEnd) rows.push(reportRow);
         }
       }
+      setProgressPercent(100);
       setResult({ kind: selectedKind, days, rows, start: startDate, end: endDate, startTime: effectiveStartTime, endTime: effectiveEndTime, allDay, toleranceMinutes, dwellOptions }); setSupplier(''); setProblemSelectedGroup(null); setProblemFilters(Array(PROBLEM_COLUMNS.length).fill('')); setProblemChartPage(0); setDwellSelectedRoute(null); setDwellArrivalSelection(null); setDwellChartPage(0); setDwellTableFilters(Array(DWELL_COLUMNS.length).fill('')); setProgress(''); setShowDetails(false); setDetailFilters(Array(12).fill('')); setEarlySelectedBucket(null); setEarlySelectedDate(null); setEarlyFilters(Array(12).fill('')); setLateSelectedBucket(null); setLateSelectedDate(null); setLateFilters(Array(12).fill('')); setOntimeSelectedBucket(null); setOntimeSelectedDate(null); setOntimeFilters(Array(12).fill('')); setExportError('');
     } catch (loadError) {
       if (token === generation.current) setError(`${loadError instanceof Error ? loadError.message : 'โหลดข้อมูลไม่สำเร็จ'} · ไม่แสดงผลจากข้อมูลที่โหลดไม่ครบ`);
