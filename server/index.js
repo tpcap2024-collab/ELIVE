@@ -6105,6 +6105,26 @@ app.delete('/api/gps/dock-status/:codeRun', requireAuthentication, requirePermis
     return sendRouteError(res, error, 'Unable to reset GPS Dock status.');
   }
 });
+app.get('/api/reports/daily-plans', requireAuthentication, requirePermission('VIEW_REPORT'), async (req, res) => {
+  let startDate, endDate;
+  try {
+    startDate = validateDateText(req.query.startDate, 'startDate');
+    endDate = validateDateText(req.query.endDate, 'endDate');
+    if (endDate < startDate || (Date.parse(endDate + 'T00:00:00Z') - Date.parse(startDate + 'T00:00:00Z')) / 86400000 >= 92) {
+      throw new Error('Invalid report date range (maximum 92 days).');
+    }
+  } catch (error) {
+    return res.status(400).json({ success: false, error: 'Select a valid report range of no more than 92 days.' });
+  }
+  try {
+    const result = await requestAppsScriptGet('getReportDataByRange', { startDate, endDate });
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).json(result);
+  } catch (error) {
+    return sendRouteError(res, error, 'Unable to retrieve report data.', 502);
+  }
+});
+
 app.get('/api/trucks', requireAuthentication, requirePermission('VIEW_DASHBOARD'), async (req, res) => {
   try {
     const forceRefresh = cleanText(req.query.refresh).toLowerCase() === 'true';
