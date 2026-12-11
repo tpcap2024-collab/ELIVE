@@ -17,7 +17,7 @@ function HourMinuteRuler({ minuteWidth, dayWidth }: { minuteWidth: number; dayWi
       {Array.from({ length: 24 }, (_, hour) => <div key={hour} className="absolute top-0 flex h-full items-center justify-center border-l border-slate-500 text-[11px] font-black text-slate-800" style={{ left: hour * 60 * minuteWidth, width: 60 * minuteWidth }}>{String(hour).padStart(2, '0')}:00</div>)}
     </div>
     <div className="absolute inset-x-0 bottom-0 h-[21px]">
-      {Array.from({ length: 288 }, (_, index) => { const minuteOfDay = (index + 1) * 5; return <div key={index} className="absolute top-0 flex h-full items-start justify-center border-l border-slate-200 pt-[2px] text-[8px] text-slate-600" style={{ left: (minuteOfDay - 5) * minuteWidth, width: 5 * minuteWidth, borderLeftColor: minuteOfDay % 60 === 0 ? '#64748b' : '#d9e0e8' }}>{minuteOfDay % 60 === 0 ? 60 : minuteOfDay % 60}</div>; })}
+      {Array.from({ length: 288 }, (_, index) => { const minuteOfDay = (index + 1) * 5; return <div key={index} className="absolute top-0 flex h-full items-start justify-center border-l border-slate-200 pt-[2px] text-[8px] text-slate-600" style={{ left: (minuteOfDay - 5) * minuteWidth, width: 5 * minuteWidth, borderRight: minuteOfDay % 60 === 0 ? '1px solid #64748b' : '1px solid #d9e0e8', borderLeft: 'none' }}>{minuteOfDay % 60 === 0 ? 60 : minuteOfDay % 60}</div>; })}
     </div>
   </div>;
 }
@@ -138,17 +138,13 @@ export default function BlankDiagram() {
         <div className="sticky top-0 z-20 flex border-b border-slate-300 bg-slate-100">
             <div className="sticky left-0 z-30 flex w-44 shrink-0 flex-col items-center justify-center border-r border-slate-300 bg-slate-100 text-[10px] font-bold text-slate-700"><span>DOCK / CHANNEL</span><span className="mt-1 text-[9px]">TIME (min)</span></div>
             <HourMinuteRuler minuteWidth={minuteWidth} dayWidth={dayWidth} />
-            <div className="sticky right-0 z-30 flex w-36 shrink-0 items-center justify-around border-l border-slate-300 bg-slate-100 text-[10px] font-black text-slate-700"><span>AM</span><span>PM</span><span>Total</span></div>
+            <div className="sticky right-0 z-30 grid w-36 shrink-0 grid-cols-3 items-center border-l border-slate-300 bg-slate-100 text-center text-[10px] font-black text-slate-700"><span>AM</span><span>PM</span><span>Total</span></div>
           </div>
           {!channels.length && <div className="flex h-44 items-center justify-center text-sm text-slate-400">ยังไม่มีช่อง · อัปโหลด Excel หรือเพิ่มช่องเพื่อเริ่มต้น</div>}
         {channels.map((channel, idx) => { const jobs = byChannel.get(channel) || []; const positioned = layoutByChannel.get(channel) || []; const lanes = Math.max(1, ...positioned.map(p => p.lane + 1)); const rowHeight = Math.max(82, lanes * 56 + 14); const fullRowHeight = rowHeight + 45; const am = jobs.filter(p => p.start < 720).length; const pm = jobs.length - am; return <div key={channel} className="border-b-2 border-slate-600"><div className="sticky left-0 z-10 flex h-6 items-center justify-between border-b border-slate-700 bg-slate-600 px-3 text-[11px] font-bold text-white"><span>{channel}</span><span>{jobs.length} TRIPS</span></div><div className="flex" style={{ minHeight: fullRowHeight }}>
-          <div className="sticky left-0 z-10 flex w-44 shrink-0 border-r border-slate-400 bg-white">
-            <div className="flex w-12 shrink-0 items-center justify-center border-r border-slate-300 text-xl font-black text-slate-800">{idx + 1}</div>
-            <div className="flex min-w-0 flex-1 flex-col justify-between p-2">
-              <div className="flex items-center justify-between gap-1"><span className="truncate text-xs font-black text-slate-700" title={channel}>{channel}</span><div className="flex shrink-0"><button type="button" aria-label={`แก้ชื่อ ${channel}`} onClick={() => renameChannel(channel)} className="rounded p-1 text-blue-600"><Pencil size={13}/></button><button type="button" aria-label={`ลบ ${channel}`} onClick={() => removeChannel(channel)} className="rounded p-1 text-rose-600"><Trash2 size={13}/></button></div></div>
-              <span className="self-start rounded bg-blue-50 px-1 text-[9px] font-black text-blue-700">PLAN</span>
-              <span className="text-[10px] text-slate-500">{jobs.length} jobs</span>
-            </div>
+          <div className="sticky left-0 z-10 flex w-44 shrink-0 items-center justify-between gap-1 border-r border-slate-400 bg-white px-3">
+            <span className="truncate text-sm font-black text-slate-800" title={channel}>{channel}</span>
+            <div className="flex shrink-0 items-center"><button type="button" aria-label={`แก้ชื่อ ${channel}`} onClick={() => renameChannel(channel)} className="rounded p-1 text-blue-600"><Pencil size={14}/></button><button type="button" aria-label={`ลบ ${channel}`} onClick={() => removeChannel(channel)} className="rounded p-1 text-rose-600"><Trash2 size={14}/></button></div>
           </div>
           <div className="flex shrink-0 flex-col" style={{ width: dayWidth, minHeight: fullRowHeight }}>
               <div className="shrink-0 border-b border-slate-300"><HourMinuteRuler minuteWidth={minuteWidth} dayWidth={dayWidth} /></div>
@@ -156,7 +152,7 @@ export default function BlankDiagram() {
               {positioned.map(({ plan, lane }) => <button type="button" key={plan.id} onClick={() => setSelected(plan)} title={`${plan.route || plan.truckName} · ${timeLabel(plan.start)}–${timeLabel(plan.end)}`} className="absolute flex flex-col items-center justify-center overflow-hidden border px-1 text-center focus:outline-none focus:ring-2 focus:ring-slate-600" style={{ top: 8 + lane * 56, height: 50, left: plan.start * minuteWidth, width: Math.max(3, (plan.end - plan.start) * minuteWidth), backgroundColor: PLAN_FILL, borderColor: PLAN_BORDER, color: PLAN_TEXT }}><span className="w-full truncate text-[10px] font-black">{plan.route || plan.truckName || plan.group || 'PLAN'}</span><span className="w-full truncate text-[9px] font-semibold">{timeLabel(plan.start)}–{timeLabel(plan.end)}</span><span className="w-full truncate text-[9px]">{plan.end - plan.start} MIN</span></button>)}
               </div>
             </div>
-          <div className="sticky right-0 z-10 flex w-36 shrink-0 items-center justify-around border-l border-slate-200 bg-white text-center text-xs font-bold text-slate-700"><div><div className="text-[10px] text-slate-500">AM</div>{am}</div><div><div className="text-[10px] text-slate-500">PM</div>{pm}</div><div><div className="text-[10px] text-slate-500">Total</div>{jobs.length}</div></div>
+          <div className="sticky right-0 z-10 grid w-36 shrink-0 grid-cols-3 items-center border-l border-slate-200 bg-white text-center text-xs font-bold text-slate-700"><span>{am}</span><span>{pm}</span><span>{jobs.length}</span></div>
         </div></div>; })}
       </div></div>
     </section>
