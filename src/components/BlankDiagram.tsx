@@ -132,7 +132,7 @@ export default function BlankDiagram() {
                 {Array.from({ length: 24 }, (_, hour) => <div key={hour} className="absolute top-0 flex h-full items-center justify-center border-l border-slate-500 text-[11px] font-black text-slate-800" style={{ left: hour * 60 * minuteWidth, width: 60 * minuteWidth }}>{String(hour).padStart(2, '0')}:00</div>)}
               </div>
               <div className="absolute inset-x-0 bottom-0 h-[21px]">
-                {Array.from({ length: 288 }, (_, index) => { const minuteOfDay = index * 5; return <div key={index} className="absolute top-0 flex h-full items-start justify-center border-l border-slate-200 pt-[2px] text-[8px] text-slate-600" style={{ left: minuteOfDay * minuteWidth, width: 5 * minuteWidth, borderLeftColor: minuteOfDay % 60 === 0 ? '#64748b' : '#d9e0e8' }}>{minuteOfDay % 60 === 0 ? '' : minuteOfDay % 60}</div>; })}
+                {Array.from({ length: 288 }, (_, index) => { const minuteOfDay = (index + 1) * 5; return <div key={index} className="absolute top-0 flex h-full items-start justify-center border-l border-slate-200 pt-[2px] text-[8px] text-slate-600" style={{ left: (minuteOfDay - 5) * minuteWidth, width: 5 * minuteWidth, borderLeftColor: minuteOfDay % 60 === 0 ? '#64748b' : '#d9e0e8' }}>{minuteOfDay % 60 === 0 ? 60 : minuteOfDay % 60}</div>; })}
               </div>
             </div>
             <div className="sticky right-0 z-30 flex w-36 shrink-0 items-center justify-around border-l border-slate-300 bg-slate-100 text-[10px] font-black text-slate-700"><span>AM</span><span>PM</span><span>Total</span></div>
