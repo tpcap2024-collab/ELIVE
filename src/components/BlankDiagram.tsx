@@ -77,7 +77,7 @@ export default function BlankDiagram() {
   const fileRef = useRef<HTMLInputElement>(null);
   const fullscreenRef = useRef<HTMLDivElement>(null);
   const [fullscreen, setFullscreen] = useState(false);
-  const [timeScale, setTimeScale] = useState<TimeScale>(60);
+  const [timeScale, setTimeScale] = useState<TimeScale>(10);
   const minuteWidth = SLOT_WIDTH / timeScale;
   const dayWidth = 1440 * minuteWidth;
   
@@ -118,22 +118,24 @@ export default function BlankDiagram() {
   }
   function clearAll() { if (!window.confirm('ล้างช่องและแผนทดลองทั้งหมด?')) return; setChannels([]); setPlans([]); setSelected(null); setMessage('ล้างข้อมูลทดลองแล้ว'); }
   return <div ref={fullscreenRef} className={`min-h-full p-3 text-slate-800 sm:p-5 ${fullscreen ? 'h-screen overflow-auto bg-slate-100' : 'bg-slate-50'}`}>
-    <header className="mb-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div><div className="flex items-center gap-2"><span className="rounded-lg bg-blue-600 p-2 text-white"><Layers3 size={21}/></span><div><h1 className="text-xl font-black text-slate-900">Blank Diagram <span className="ml-1 rounded-full bg-blue-50 px-2 py-1 text-[11px] font-bold text-blue-700">PLAN ONLY · DEMO</span></h1><p className="text-xs text-slate-500">Platform-style Planning Board · 24-hour timeline</p></div></div></div>
-        <div className="flex flex-wrap items-center gap-2"><span className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-600">{channels.length} CHANNELS · {plans.length} PLANS</span><label className="flex cursor-pointer items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-sm font-bold text-white hover:bg-blue-700"><Upload size={16}/>{busy ? 'กำลังอ่าน...' : 'Upload Excel'}<input ref={fileRef} className="hidden" type="file" accept=".xlsx,.xls" disabled={busy} onChange={e => void upload(e.target.files?.[0])}/></label><button type="button" onClick={() => void toggleFullscreen()} className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold text-slate-700">{fullscreen ? <Minimize2 size={16}/> : <Expand size={16}/>}<span>Full Screen</span></button><button type="button" onClick={clearAll} className="rounded-xl border border-rose-200 px-3 py-2 text-sm font-bold text-rose-700">Clear All</button></div>
-      </div>
-      <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4"><input aria-label="ชื่อช่องใหม่" value={newChannel} onChange={e => setNewChannel(e.target.value)} onKeyDown={e => e.key === 'Enter' && addChannel()} placeholder="ชื่อช่องใหม่ เช่น A1" maxLength={50} className="w-52 rounded-lg border border-slate-300 px-3 py-2 text-sm"/><button type="button" onClick={addChannel} className="flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white"><Plus size={16}/> เพิ่มช่อง</button><div className="ml-auto flex flex-wrap items-center gap-2">
+    <header className="mb-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <input aria-label="ชื่อช่องใหม่" value={newChannel} onChange={e => setNewChannel(e.target.value)} onKeyDown={e => e.key === 'Enter' && addChannel()} placeholder="ชื่อช่องใหม่ เช่น A1" maxLength={50} className="w-48 rounded-lg border border-slate-300 px-3 py-2 text-sm"/>
+        <button type="button" onClick={addChannel} className="flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white"><Plus size={16}/> เพิ่มช่อง</button>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
           <label htmlFor="blank-time-scale" className="text-xs font-bold text-slate-600">Time Scale</label>
           <select id="blank-time-scale" aria-label="ความละเอียดช่องเวลา" value={timeScale} onChange={e => setTimeScale(Number(e.target.value) as TimeScale)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800">
             {TIME_SCALES.map(scale => <option key={scale} value={scale}>{scale} นาที / ช่อง</option>)}
           </select>
-          <span className="text-xs text-slate-500">00:00–24:00</span>
-        </div></div>
-      <p role="status" className="mt-3 rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-800">{message}</p>
+          <label className="flex cursor-pointer items-center gap-2 rounded-xl bg-blue-600 px-3 py-2 text-sm font-bold text-white hover:bg-blue-700"><Upload size={16}/>{busy ? 'กำลังอ่าน...' : 'Upload Excel'}<input ref={fileRef} className="hidden" type="file" accept=".xlsx,.xls" disabled={busy} onChange={e => void upload(e.target.files?.[0])}/></label>
+          <button type="button" onClick={() => void toggleFullscreen()} className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold text-slate-700">{fullscreen ? <Minimize2 size={16}/> : <Expand size={16}/>}<span>Full Screen</span></button>
+          <button type="button" onClick={clearAll} className="rounded-xl border border-rose-200 px-3 py-2 text-sm font-bold text-rose-700">Clear All</button>
+        </div>
+      </div>
+      {message && !message.startsWith('อัปโหลดสำเร็จ:') && !message.startsWith('อัปโหลด ELIVE Master Plan Template') && !message.startsWith('เพิ่มช่อง ') && message !== 'ล้างข้อมูลทดลองแล้ว' && <p role="alert" className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{message}</p>}
     </header>
     <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm" aria-label="Blank Platform Diagram">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-600 px-4 py-3 text-white"><div className="flex items-center gap-2"><Layers3 size={18}/><span className="text-sm font-black uppercase tracking-wide">PLATFORM DIAGRAM</span><span className="rounded-md bg-white/20 px-2 py-0.5 text-[10px] font-bold">PLAN VIEW</span></div><span className="text-xs text-slate-300">{channels.length} channels · {plans.length} scheduled jobs</span></div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-600 px-4 py-3 text-white"><div className="flex items-center gap-2"><Layers3 size={18}/><span className="text-sm font-black uppercase tracking-wide">PLATFORM DIAGRAM</span></div></div>
       <div className="overflow-auto" style={{ maxHeight: fullscreen ? 'calc(100vh - 245px)' : '68vh' }}><div style={{ minWidth: 176 + dayWidth + 144 }}>
         <div className="sticky top-0 z-20 flex border-b border-slate-300 bg-slate-100">
             <div className="sticky left-0 z-30 flex w-44 shrink-0 flex-col items-center justify-center border-r border-slate-300 bg-slate-100 text-[10px] font-bold text-slate-700"><span>DOCK / CHANNEL</span><span className="mt-1 text-[9px]">TIME (min)</span></div>
@@ -156,7 +158,7 @@ export default function BlankDiagram() {
         </div></div>; })}
       </div></div>
     </section>
-    <p className="mt-3 text-xs text-slate-500">DEMO ONLY · ไม่บันทึกข้อมูลลง Google Sheets · รีเฟรชแล้วข้อมูลหาย · แผนต้องอยู่ภายในวันเดียวกัน</p>
+
     {selected && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4" onMouseDown={e => { if (e.target === e.currentTarget) setSelected(null); }}><div role="dialog" aria-modal="true" aria-label="รายละเอียดแผน" className="w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-2xl"><div className="flex items-center justify-between bg-gradient-to-r from-slate-900 to-blue-900 px-5 py-4 text-white"><div><p className="text-xs font-bold text-blue-200">PLAN DETAILS</p><h2 className="text-lg font-black">{selected.channel} · {selected.route || selected.truckName || 'PLAN'}</h2></div><button type="button" onClick={() => setSelected(null)} className="rounded-lg p-2 hover:bg-white/10"><X size={20}/></button></div><dl className="grid grid-cols-2 gap-3 p-5 text-sm">{([['Doc',selected.channel],['Plan ETA',timeLabel(selected.start)],['Plan ETD',timeLabel(selected.end)],['Route',selected.route],['Company',selected.company],['Truck Name',selected.truckName],['Truck type',selected.truckType],['Driver name',selected.driver],['Tel driver',selected.phone],['Project',selected.project],['Group Code',selected.group]] as const).map(([label,value]) => <div key={label} className="rounded-lg border border-slate-100 bg-slate-50 p-3"><dt className="text-[11px] font-bold uppercase text-slate-400">{label}</dt><dd className="break-words font-bold text-slate-800">{value || '-'}</dd></div>)}</dl></div></div>}
   </div>;
 }
