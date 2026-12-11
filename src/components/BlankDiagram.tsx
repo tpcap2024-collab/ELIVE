@@ -12,7 +12,8 @@ const PLAN_FILL = '#DCE6F1';
 const PLAN_BORDER = '#8BA3BD';
 const PLAN_TEXT = '#243447';
 function HourMinuteRuler({ minuteWidth, dayWidth }: { minuteWidth: number; dayWidth: number }) {
-  return <div className="relative shrink-0 bg-slate-100" style={{ width: dayWidth, height: 45 }}>
+  return <div className="relative shrink-0 bg-slate-100" style={{ width: dayWidth, height: 45, backgroundImage: `linear-gradient(to right, #e5e9ee 1px, transparent 1px)`, backgroundSize: `${5 * minuteWidth}px 100%` }}>
+    {[0, 12].map(hour => <div key={hour} aria-hidden="true" className="absolute inset-y-0 bg-slate-300/60" style={{ left: hour * 60 * minuteWidth, width: 60 * minuteWidth }} />)}
     <div className="absolute inset-x-0 top-0 h-[24px] border-b border-slate-400">
       {Array.from({ length: 24 }, (_, hour) => <div key={hour} className="absolute top-0 flex h-full items-center justify-center border-l border-slate-500 text-[11px] font-black text-slate-800" style={{ left: hour * 60 * minuteWidth, width: 60 * minuteWidth }}>{String(hour).padStart(2, '0')}:00</div>)}
     </div>
@@ -145,6 +146,7 @@ export default function BlankDiagram() {
           <div className="flex shrink-0 flex-col" style={{ width: dayWidth, minHeight: fullRowHeight }}>
               <div className="shrink-0 border-b border-slate-300"><HourMinuteRuler minuteWidth={minuteWidth} dayWidth={dayWidth} /></div>
               <div className="relative flex-1" style={{ minHeight: rowHeight, backgroundColor: idx % 2 ? '#fafbfc' : '#ffffff', backgroundImage: `linear-gradient(to right, #e7ebef 1px, transparent 1px), linear-gradient(to right, #b4c0cd 1px, transparent 1px)`, backgroundSize: `${5 * minuteWidth}px 100%, ${60 * minuteWidth}px 100%` }}>
+              {[0, 12].map(hour => <div key={hour} aria-hidden="true" className="pointer-events-none absolute inset-y-0 bg-slate-300/60" style={{ left: hour * 60 * minuteWidth, width: 60 * minuteWidth }} />)}
               {positioned.map(({ plan, lane }) => <button type="button" key={plan.id} onClick={() => setSelected(plan)} title={`${plan.route || plan.truckName} · ${timeLabel(plan.start)}–${timeLabel(plan.end)}`} className="absolute flex flex-col items-start justify-center overflow-hidden border px-1.5 text-left focus:outline-none focus:ring-2 focus:ring-slate-600" style={{ top: 8 + lane * 56, height: 50, left: plan.start * minuteWidth, width: Math.max(3, (plan.end - plan.start) * minuteWidth), backgroundColor: PLAN_FILL, borderColor: PLAN_BORDER, color: PLAN_TEXT }}><span className="w-full truncate text-[10px] font-black">{plan.route || plan.truckName || plan.group || 'PLAN'}</span><span className="w-full truncate text-[9px] font-bold">{timeLabel(plan.start)}–{timeLabel(plan.end)}</span><span className="w-full truncate text-[9px] font-semibold">{plan.end - plan.start} MIN</span></button>)}
               </div>
             </div>
