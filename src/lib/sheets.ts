@@ -374,6 +374,7 @@ export type EditableSupplierLocation = Omit<SupplierLocation, 'sheetRow' | 'upda
 export interface SupplierLocationsResult { success: boolean; rowCount: number; rows: SupplierLocation[]; }
 
 export type EliveUserRole =
+  | 'DEMO'
   | 'TV_VIEWER'
   | 'OPERATOR'
   | 'PLANNER'
