@@ -148,7 +148,10 @@ export default function BlankDiagram() {
               {positioned.map(({ plan, lane }) => <button type="button" key={plan.id} onClick={() => setSelected(plan)} title={`${plan.route || plan.truckName} · ${timeLabel(plan.start)}–${timeLabel(plan.end)}`} className="absolute flex flex-col items-start justify-center overflow-hidden border px-1.5 text-left focus:outline-none focus:ring-2 focus:ring-slate-600" style={{ top: 8 + lane * 56, height: 50, left: plan.start * minuteWidth, width: Math.max(3, (plan.end - plan.start) * minuteWidth), backgroundColor: PLAN_FILL, borderColor: PLAN_BORDER, color: PLAN_TEXT }}><span className="w-full truncate text-[10px] font-black">{plan.route || plan.truckName || plan.group || 'PLAN'}</span><span className="w-full truncate text-[9px] font-bold">{timeLabel(plan.start)}–{timeLabel(plan.end)}</span><span className="w-full truncate text-[9px] font-semibold">{plan.end - plan.start} MIN</span></button>)}
               </div>
             </div>
-          <div className="sticky right-0 z-10 grid w-36 shrink-0 grid-cols-3 items-center border-l border-slate-300 bg-white text-center text-base font-black"><span className="text-amber-700">{am}</span><span className="text-blue-700">{pm}</span><span className="text-slate-900">{jobs.length}</span></div>
+          <div className="sticky right-0 z-10 flex w-36 shrink-0 flex-col border-l border-slate-300 bg-white text-center">
+            <div className="grid h-[45px] shrink-0 grid-cols-3 items-center border-b border-slate-300 bg-slate-100 text-[9px] font-black text-slate-700"><span>AM Total</span><span>PM Total</span><span>Total</span></div>
+            <div className="grid flex-1 grid-cols-3 items-center text-base font-black"><span className="text-amber-700">{am}</span><span className="text-blue-700">{pm}</span><span className="text-slate-900">{jobs.length}</span></div>
+          </div>
         </div></div>; })}
       </div></div>
     </section>
