@@ -10,12 +10,23 @@ const TIME_SCALES: TimeScale[] = [5, 10, 30, 60];
 // Monochrome, print-friendly PLAN cards. All records retain their original times.
 const PLAN_FILL = '#DCE6F1';
 const PLAN_BORDER = '#8BA3BD';
+const START_MINUTE = 4 * 60;
+const displayMinute = (absolute: number) => (absolute - START_MINUTE + 1440) % 1440;
+// Split plans at the 04:00 timeline boundary without modifying imported plan data.
+function planSegments(plan: Plan) {
+  const start = displayMinute(plan.start);
+  const length = plan.end - plan.start;
+  return start + length <= 1440
+    ? [{ start, length }]
+    : [{ start, length: 1440 - start }, { start: 0, length: start + length - 1440 }];
+}
 const PLAN_TEXT = '#243447';
 function HourMinuteRuler({ minuteWidth, dayWidth }: { minuteWidth: number; dayWidth: number }) {
   return <div className="relative shrink-0 bg-slate-100" style={{ width: dayWidth, height: 45, backgroundImage: `linear-gradient(to right, #e5e9ee 1px, transparent 1px)`, backgroundSize: `${5 * minuteWidth}px 100%` }}>
-    {[0, 12].map(hour => <div key={hour} aria-hidden="true" className="absolute inset-y-0 bg-slate-300/60" style={{ left: hour * 60 * minuteWidth, width: 60 * minuteWidth }} />)}
+    {[8, 20].map(hour => <div key={hour} aria-hidden="true" className="absolute inset-y-0 bg-slate-300/60" style={{ left: hour * 60 * minuteWidth, width: 60 * minuteWidth }} />)}
     <div className="absolute inset-x-0 top-0 h-[24px] border-b border-slate-400">
-      {Array.from({ length: 24 }, (_, hour) => <div key={hour} className="absolute top-0 flex h-full items-center justify-center border-l border-slate-500 text-[11px] font-black text-slate-800" style={{ left: hour * 60 * minuteWidth, width: 60 * minuteWidth }}>{String(hour).padStart(2, '0')}:00</div>)}
+      {Array.from({ length: 24 }, (_, hour) => <div key={hour} className="absolute top-0 flex h-full items-center justify-center border-l border-slate-500 text-[11px] font-black text-slate-800" style={{ left: hour * 60 * minuteWidth, width: 60 * minuteWidth }}>{String((hour + 4) % 24).padStart(2, '0')}:00</div>)}
+      <span className="absolute right-0 top-0 z-10 -translate-x-1 rounded-sm bg-slate-100 px-1 text-[9px] font-bold text-slate-600" title="04:00 ของวันถัดไป">04:00</span>
     </div>
     <div className="absolute inset-x-0 bottom-0 h-[21px]">
       {Array.from({ length: 288 }, (_, index) => { const minuteOfDay = (index + 1) * 5; return <div key={index} className="absolute top-0 flex h-full items-start justify-center border-l border-slate-200 pt-[2px] text-[8px] text-slate-600" style={{ left: (minuteOfDay - 5) * minuteWidth, width: 5 * minuteWidth, borderRight: minuteOfDay % 60 === 0 ? '1px solid #64748b' : '1px solid #d9e0e8', borderLeft: 'none' }}>{minuteOfDay % 60 === 0 ? 60 : minuteOfDay % 60}</div>; })}
@@ -118,7 +129,7 @@ export default function BlankDiagram() {
     setChannels(list => list.filter(c => c !== name)); setPlans(list => list.filter(p => p.channel !== name)); setSelected(null);
   }
   function clearAll() { if (!window.confirm('ล้างช่องและแผนทดลองทั้งหมด?')) return; setChannels([]); setPlans([]); setSelected(null); setMessage('ล้างข้อมูลทดลองแล้ว'); }
-  return <div ref={fullscreenRef} className={`min-h-full p-3 text-slate-800 sm:p-5 ${fullscreen ? 'h-screen overflow-auto bg-slate-100' : 'bg-slate-50'}`}>
+  return <div ref={fullscreenRef} className={`flex min-h-0 flex-col p-2 text-slate-800 sm:p-3 ${fullscreen ? 'h-dvh overflow-hidden bg-slate-100' : 'h-[calc(100dvh-96px)] bg-slate-50'}`}>
     <header className="mb-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
       <div className="flex flex-wrap items-center gap-2">
         <input aria-label="ชื่อช่องใหม่" value={newChannel} onChange={e => setNewChannel(e.target.value)} onKeyDown={e => e.key === 'Enter' && addChannel()} placeholder="ชื่อช่องใหม่ เช่น A1" maxLength={50} className="w-48 rounded-lg border border-slate-300 px-3 py-2 text-sm"/>
@@ -135,8 +146,8 @@ export default function BlankDiagram() {
       </div>
       {message && !message.startsWith('อัปโหลดสำเร็จ:') && !message.startsWith('อัปโหลด ELIVE Master Plan Template') && !message.startsWith('เพิ่มช่อง ') && message !== 'ล้างข้อมูลทดลองแล้ว' && <p role="alert" className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{message}</p>}
     </header>
-    <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm" aria-label="Blank Platform Diagram">
-      <div className="overflow-auto" style={{ maxHeight: fullscreen ? 'calc(100vh - 245px)' : '68vh' }}><div style={{ minWidth: 176 + dayWidth + 144 }}>
+    <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm" aria-label="Blank Platform Diagram">
+      <div className="min-h-0 flex-1 overflow-auto"><div style={{ minWidth: 176 + dayWidth + 144 }}>
         {!channels.length && <div className="flex h-44 items-center justify-center text-sm text-slate-400">ยังไม่มีช่อง · อัปโหลด Excel หรือเพิ่มช่องเพื่อเริ่มต้น</div>}
         {channels.map((channel, idx) => { const jobs = byChannel.get(channel) || []; const positioned = layoutByChannel.get(channel) || []; const lanes = Math.max(1, ...positioned.map(p => p.lane + 1)); const rowHeight = Math.max(82, lanes * 56 + 14); const fullRowHeight = rowHeight + 45; const am = jobs.filter(p => p.start < 720).length; const pm = jobs.length - am; return <div key={channel} className="border-b-2 border-slate-600"><div className="sticky left-0 z-10 flex h-6 items-center justify-between border-b border-slate-700 bg-slate-600 px-3 text-[11px] font-bold text-white"><span>{channel}</span><span>{jobs.length} TRIPS</span></div><div className="flex" style={{ minHeight: fullRowHeight }}>
           <div className="sticky left-0 z-10 flex w-44 shrink-0 items-center justify-between gap-1 border-r border-slate-400 bg-white px-3">
@@ -146,8 +157,9 @@ export default function BlankDiagram() {
           <div className="flex shrink-0 flex-col" style={{ width: dayWidth, minHeight: fullRowHeight }}>
               <div className="shrink-0 border-b border-slate-300"><HourMinuteRuler minuteWidth={minuteWidth} dayWidth={dayWidth} /></div>
               <div className="relative flex-1" style={{ minHeight: rowHeight, backgroundColor: idx % 2 ? '#fafbfc' : '#ffffff', backgroundImage: `linear-gradient(to right, #e7ebef 1px, transparent 1px), linear-gradient(to right, #b4c0cd 1px, transparent 1px)`, backgroundSize: `${5 * minuteWidth}px 100%, ${60 * minuteWidth}px 100%` }}>
-              {[0, 12].map(hour => <div key={hour} aria-hidden="true" className="pointer-events-none absolute inset-y-0 bg-slate-300/60" style={{ left: hour * 60 * minuteWidth, width: 60 * minuteWidth }} />)}
-              {positioned.map(({ plan, lane }) => <button type="button" key={plan.id} onClick={() => setSelected(plan)} title={`${plan.route || plan.truckName} · ${timeLabel(plan.start)}–${timeLabel(plan.end)}`} className="absolute flex flex-col items-start justify-center overflow-hidden border px-1.5 text-left focus:outline-none focus:ring-2 focus:ring-slate-600" style={{ top: 8 + lane * 56, height: 50, left: plan.start * minuteWidth, width: Math.max(3, (plan.end - plan.start) * minuteWidth), backgroundColor: PLAN_FILL, borderColor: PLAN_BORDER, color: PLAN_TEXT }}><span className="w-full truncate text-[10px] font-black">{plan.route || plan.truckName || plan.group || 'PLAN'}</span><span className="w-full truncate text-[9px] font-bold">{timeLabel(plan.start)}–{timeLabel(plan.end)}</span><span className="w-full truncate text-[9px] font-semibold">{plan.end - plan.start} MIN</span></button>)}
+              {[8, 20].map(hour => <div key={hour} aria-hidden="true" className="pointer-events-none absolute inset-y-0 bg-slate-300/60" style={{ left: hour * 60 * minuteWidth, width: 60 * minuteWidth }} />)}
+              {Array.from({ length: 25 }, (_, hour) => <div key={hour} aria-hidden="true" className="pointer-events-none absolute inset-y-0 z-[1] border-l border-slate-400" style={{ left: hour * 60 * minuteWidth }} />)}
+              {positioned.flatMap(({ plan, lane }) => planSegments(plan).map((segment, part) => <button type="button" key={`${plan.id}-${part}`} onClick={() => setSelected(plan)} title={`${plan.route || plan.truckName} · ${timeLabel(plan.start)}–${timeLabel(plan.end)}`} className="absolute flex flex-col items-start justify-center overflow-hidden border px-1.5 text-left focus:outline-none focus:ring-2 focus:ring-slate-600" style={{ top: 8 + lane * 56, height: 50, left: segment.start * minuteWidth, width: Math.max(3, segment.length * minuteWidth), backgroundColor: PLAN_FILL, borderColor: PLAN_BORDER, color: PLAN_TEXT }}><span className="w-full truncate text-[10px] font-black">{plan.route || plan.truckName || plan.group || 'PLAN'}</span><span className="w-full truncate text-[9px] font-bold">{timeLabel(plan.start)}–{timeLabel(plan.end)}</span><span className="w-full truncate text-[9px] font-semibold">{plan.end - plan.start} MIN</span></button>))}
               </div>
             </div>
           <div className="sticky right-0 z-10 flex w-36 shrink-0 flex-col border-l border-slate-300 bg-white text-center">
