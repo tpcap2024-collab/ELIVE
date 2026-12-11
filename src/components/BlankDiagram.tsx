@@ -135,14 +135,8 @@ export default function BlankDiagram() {
       {message && !message.startsWith('อัปโหลดสำเร็จ:') && !message.startsWith('อัปโหลด ELIVE Master Plan Template') && !message.startsWith('เพิ่มช่อง ') && message !== 'ล้างข้อมูลทดลองแล้ว' && <p role="alert" className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{message}</p>}
     </header>
     <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm" aria-label="Blank Platform Diagram">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-600 px-4 py-3 text-white"><div className="flex items-center gap-2"><Layers3 size={18}/><span className="text-sm font-black uppercase tracking-wide">PLATFORM DIAGRAM</span></div></div>
       <div className="overflow-auto" style={{ maxHeight: fullscreen ? 'calc(100vh - 245px)' : '68vh' }}><div style={{ minWidth: 176 + dayWidth + 144 }}>
-        <div className="sticky top-0 z-20 flex border-b border-slate-300 bg-slate-100">
-            <div className="sticky left-0 z-30 flex w-44 shrink-0 flex-col items-center justify-center border-r border-slate-300 bg-slate-100 text-[10px] font-bold text-slate-700"><span>DOCK / CHANNEL</span><span className="mt-1 text-[9px]">TIME (min)</span></div>
-            <HourMinuteRuler minuteWidth={minuteWidth} dayWidth={dayWidth} />
-            <div className="sticky right-0 z-30 grid w-36 shrink-0 grid-cols-3 items-center border-l border-slate-300 bg-slate-100 text-center text-[10px] font-black text-slate-700"><span>AM Total</span><span>PM Total</span><span>Total</span></div>
-          </div>
-          {!channels.length && <div className="flex h-44 items-center justify-center text-sm text-slate-400">ยังไม่มีช่อง · อัปโหลด Excel หรือเพิ่มช่องเพื่อเริ่มต้น</div>}
+        {!channels.length && <div className="flex h-44 items-center justify-center text-sm text-slate-400">ยังไม่มีช่อง · อัปโหลด Excel หรือเพิ่มช่องเพื่อเริ่มต้น</div>}
         {channels.map((channel, idx) => { const jobs = byChannel.get(channel) || []; const positioned = layoutByChannel.get(channel) || []; const lanes = Math.max(1, ...positioned.map(p => p.lane + 1)); const rowHeight = Math.max(82, lanes * 56 + 14); const fullRowHeight = rowHeight + 45; const am = jobs.filter(p => p.start < 720).length; const pm = jobs.length - am; return <div key={channel} className="border-b-2 border-slate-600"><div className="sticky left-0 z-10 flex h-6 items-center justify-between border-b border-slate-700 bg-slate-600 px-3 text-[11px] font-bold text-white"><span>{channel}</span><span>{jobs.length} TRIPS</span></div><div className="flex" style={{ minHeight: fullRowHeight }}>
           <div className="sticky left-0 z-10 flex w-44 shrink-0 items-center justify-between gap-1 border-r border-slate-400 bg-white px-3">
             <span className="truncate text-sm font-black text-slate-800" title={channel}>{channel}</span>
