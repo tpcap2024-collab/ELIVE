@@ -11,6 +11,7 @@ import { mockTrucks } from './data';
 import { LiveMap } from './components/LiveMap';
 import { WarehouseStamp } from './components/WarehouseStamp';
 import { PlatformDiagram } from './components/PlatformDiagram';
+import BlankDiagram from './components/BlankDiagram';
 import { IncidentCenter } from './components/IncidentCenter';
 import { StatusBadge } from './components/StatusBadge';
 import PlanManagement from './components/PlanManagement';
@@ -83,6 +84,7 @@ type CurrentView =
   | 'map'
   | 'warehouse'
   | 'diagram'
+  | 'blank-diagram'
   | 'incident'
   | 'plan-management'
   | 'report'
@@ -107,6 +109,7 @@ type AppPermission =
   | 'VIEW_DASHBOARD'
   | 'VIEW_LIVE_MAP'
   | 'VIEW_PLATFORM'
+  | 'VIEW_BLANK_DIAGRAM'
   | 'VIEW_REPORT'
   | 'USE_MOBILE_MODE'
   | 'STAMP_TRUCK'
@@ -117,11 +120,12 @@ type AppPermission =
   | 'MANAGE_SUPPLIER'
   | 'MANAGE_SYSTEM';
 const ROLE_PERMISSIONS: Record<EliveUserRole, ReadonlySet<AppPermission>> = {
+  DEMO: new Set(['VIEW_BLANK_DIAGRAM']),
   TV_VIEWER: new Set(['VIEW_DASHBOARD', 'VIEW_LIVE_MAP', 'VIEW_PLATFORM']),
   OPERATOR: new Set(['USE_MOBILE_MODE', 'STAMP_TRUCK', 'SUBMIT_ACTION']),
   PLANNER: new Set(['VIEW_DASHBOARD', 'VIEW_LIVE_MAP', 'VIEW_PLATFORM', 'VIEW_REPORT', 'USE_MOBILE_MODE', 'STAMP_TRUCK', 'SUBMIT_ACTION', 'VIEW_ACTION_CENTER', 'MANAGE_PLAN', 'VIEW_SUPPLIER', 'MANAGE_SUPPLIER']),
   SUPERVISOR: new Set(['VIEW_DASHBOARD', 'VIEW_LIVE_MAP', 'VIEW_PLATFORM', 'VIEW_REPORT', 'SUBMIT_ACTION', 'VIEW_ACTION_CENTER']),
-  ADMIN: new Set(['VIEW_DASHBOARD', 'VIEW_LIVE_MAP', 'VIEW_PLATFORM', 'VIEW_REPORT', 'USE_MOBILE_MODE', 'STAMP_TRUCK', 'SUBMIT_ACTION', 'VIEW_ACTION_CENTER', 'MANAGE_PLAN', 'VIEW_SUPPLIER', 'MANAGE_SUPPLIER', 'MANAGE_SYSTEM']),
+  ADMIN: new Set(['VIEW_BLANK_DIAGRAM', 'VIEW_DASHBOARD', 'VIEW_LIVE_MAP', 'VIEW_PLATFORM', 'VIEW_REPORT', 'USE_MOBILE_MODE', 'STAMP_TRUCK', 'SUBMIT_ACTION', 'VIEW_ACTION_CENTER', 'MANAGE_PLAN', 'VIEW_SUPPLIER', 'MANAGE_SUPPLIER', 'MANAGE_SYSTEM']),
 };
 function hasPermission(role: EliveUserRole, permission: AppPermission): boolean {
   return ROLE_PERMISSIONS[role].has(permission);
@@ -131,6 +135,7 @@ function canAccessView(role: EliveUserRole, view: CurrentView): boolean {
     dashboard: 'VIEW_DASHBOARD',
     map: 'VIEW_LIVE_MAP',
     diagram: 'VIEW_PLATFORM',
+    'blank-diagram': 'VIEW_BLANK_DIAGRAM',
     warehouse: 'STAMP_TRUCK',
     incident: 'VIEW_ACTION_CENTER',
     'plan-management': 'MANAGE_PLAN',
@@ -325,6 +330,10 @@ export default function App() {
   }, [currentView]);
   useEffect(() => {
     if (!authenticatedUser) return;
+    if (authenticatedUser.role === 'DEMO') {
+      if (currentView !== 'blank-diagram') setCurrentView('blank-diagram');
+      return;
+    }
     if (authenticatedUser.role === 'OPERATOR') {
       if (currentView !== 'mobile') setCurrentView('mobile');
       return;
@@ -519,12 +528,12 @@ export default function App() {
   }, [authenticatedUser]);
 
   useEffect(() => {
-    if (!isAppLoggedIn) return;
+    if (!isAppLoggedIn || authenticatedUser?.role === 'DEMO') return;
 
     void loadData();
     const intervalId = window.setInterval(() => void loadData(), REFRESH_INTERVAL);
     return () => window.clearInterval(intervalId);
-  }, [isAppLoggedIn, loadData]);
+  }, [isAppLoggedIn, authenticatedUser?.role, loadData]);
 
   useEffect(() => {
     if (isAppLoggedIn && currentView === 'supplier') void loadSupplierLocations();
@@ -1247,6 +1256,7 @@ export default function App() {
     activeClass?: string;
   }> = [
     { view: 'dashboard', label: 'Live Dashboard', icon: LayoutDashboard, permission: 'VIEW_DASHBOARD' },
+    { view: 'blank-diagram', label: 'Blank Diagram', icon: Network, permission: 'VIEW_BLANK_DIAGRAM' },
     { view: 'diagram', label: 'Platform Dashboard', icon: Network, permission: 'VIEW_PLATFORM' },
     { view: 'warehouse', label: 'Stamp ETA/ETD', icon: TabletSmartphone, permission: 'STAMP_TRUCK' },
     { view: 'plan-management', label: 'Plan Management', icon: ClipboardList, permission: 'MANAGE_PLAN', activeClass: 'bg-blue-50 font-semibold text-blue-700' },
@@ -1341,7 +1351,7 @@ export default function App() {
               <Menu className="h-5 w-5" />
             </button>
             <h1 className="hidden text-xl font-bold text-slate-800 md:block">
-              {currentView === 'plan-management' ? 'Plan Management' : currentView === 'supplier' ? 'Supplier Locations' : 'Real-Time Truck Status Monitoring'}
+              {currentView === 'blank-diagram' ? 'Blank Diagram' : currentView === 'plan-management' ? 'Plan Management' : currentView === 'supplier' ? 'Supplier Locations' : 'Real-Time Truck Status Monitoring'}
             </h1>
           </div>
 
@@ -1401,7 +1411,9 @@ export default function App() {
           </div>
         )}
 
-        {currentView === 'mobile' ? (
+        {currentView === 'blank-diagram' && canAccessView(currentUserRole, 'blank-diagram') ? (
+          <main className="min-h-0 min-w-0 flex-1 overflow-auto"><BlankDiagram /></main>
+        ) : currentView === 'mobile' ? (
           <MobileOperation
             trucks={inboundTrucks}
             gpsLocations={filteredGpsLocations}
