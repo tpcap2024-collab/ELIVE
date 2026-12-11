@@ -125,7 +125,7 @@ export default function BlankDiagram() {
   return <div ref={fullscreenRef} className={`flex min-h-0 flex-col p-2 text-slate-800 sm:p-3 ${fullscreen ? 'h-dvh overflow-hidden bg-slate-100' : 'h-[calc(100dvh-96px)] bg-slate-50'}`}>
     <header className="mb-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="ml-auto flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <label htmlFor="blank-time-scale" className="text-xs font-bold text-slate-600">Time Scale</label>
           <select id="blank-time-scale" aria-label="ความละเอียดช่องเวลา" value={timeScale} onChange={e => setTimeScale(Number(e.target.value) as TimeScale)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800">
             {TIME_SCALES.map(scale => <option key={scale} value={scale}>{scale} นาที / ช่อง</option>)}
