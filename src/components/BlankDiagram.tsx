@@ -7,6 +7,19 @@ const REQUIRED = ['Route', 'Company', 'Truck Name', 'Truck type', 'Driver name',
 type TimeScale = 5 | 10 | 30 | 60;
 const SLOT_WIDTH = 90; // Fixed visual width per selected time interval
 const TIME_SCALES: TimeScale[] = [5, 10, 30, 60];
+// Monochrome, print-friendly PLAN cards. All records retain their original times.
+const PLAN_FILL = '#DCE6F1';
+const PLAN_BORDER = '#8BA3BD';
+const PLAN_TEXT = '#243447';
+function assignLanes(jobs: Plan[]) {
+  const ends: number[] = [];
+  return [...jobs].sort((a,b) => a.start - b.start || a.end - b.end).map(plan => {
+    let lane = ends.findIndex(end => end <= plan.start);
+    if (lane < 0) lane = ends.length;
+    ends[lane] = plan.end;
+    return { plan, lane };
+  });
+}
 const timeLabel = (n: number) => `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
 const text = (v: unknown) => String(v ?? '').trim();
 const key = (v: unknown) => text(v).toLocaleLowerCase();
@@ -61,6 +74,7 @@ export default function BlankDiagram() {
   useEffect(() => { const sync = () => setFullscreen(document.fullscreenElement === fullscreenRef.current); document.addEventListener('fullscreenchange', sync); return () => document.removeEventListener('fullscreenchange', sync); }, []);
   async function toggleFullscreen() { try { if (document.fullscreenElement === fullscreenRef.current) await document.exitFullscreen(); else if (!document.fullscreenElement) await fullscreenRef.current?.requestFullscreen(); } catch { setMessage('เบราว์เซอร์นี้ไม่อนุญาต Full Screen'); } }
   const byChannel = useMemo(() => new Map(channels.map(c => [c, plans.filter(p => key(p.channel) === key(c))])), [channels, plans]);
+  const layoutByChannel = useMemo(() => new Map(channels.map(c => [c, assignLanes(byChannel.get(c) || [])])), [channels, byChannel]);
   async function upload(file?: File) {
     if (!file) return;
     if (!/\.xlsx?$/i.test(file.name)) { setMessage('รองรับเฉพาะ Excel .xlsx / .xls'); return; }
@@ -109,18 +123,19 @@ export default function BlankDiagram() {
       <p role="status" className="mt-3 rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-800">{message}</p>
     </header>
     <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm" aria-label="Blank Platform Diagram">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-gradient-to-r from-slate-900 to-blue-950 px-4 py-3 text-white"><div className="flex items-center gap-2"><Layers3 size={18}/><span className="text-sm font-black uppercase tracking-wide">PLATFORM DIAGRAM</span><span className="rounded-md bg-blue-500/25 px-2 py-0.5 text-[10px] font-bold">PLAN VIEW</span></div><span className="text-xs text-slate-300">{channels.length} channels · {plans.length} scheduled jobs</span></div>
-      <div className="overflow-auto" style={{ maxHeight: fullscreen ? 'calc(100vh - 245px)' : '68vh' }}><div style={{ minWidth: 176 + dayWidth }}>
-        <div className="sticky top-0 z-20 flex h-14 border-b border-slate-200 bg-slate-100"><div className="sticky left-0 z-30 flex w-44 shrink-0 items-center justify-center border-r border-slate-200 bg-slate-100 text-xs font-black text-slate-700">DOCK / CHANNEL</div><div className="relative" style={{ width: dayWidth }}>{Array.from({ length: tickCount + 1 }, (_, index) => {
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-600 px-4 py-3 text-white"><div className="flex items-center gap-2"><Layers3 size={18}/><span className="text-sm font-black uppercase tracking-wide">PLATFORM DIAGRAM</span><span className="rounded-md bg-white/20 px-2 py-0.5 text-[10px] font-bold">PLAN VIEW</span></div><span className="text-xs text-slate-300">{channels.length} channels · {plans.length} scheduled jobs</span></div>
+      <div className="overflow-auto" style={{ maxHeight: fullscreen ? 'calc(100vh - 245px)' : '68vh' }}><div style={{ minWidth: 176 + dayWidth + 144 }}>
+        <div className="sticky top-0 z-20 flex h-14 border-b border-slate-200 bg-slate-100"><div className="sticky left-0 z-30 flex w-44 shrink-0 items-center justify-center border-r border-slate-200 bg-slate-100 text-xs font-black text-slate-700">DOCK / CHANNEL</div><div className="relative shrink-0" style={{ width: dayWidth }}>{Array.from({ length: tickCount + 1 }, (_, index) => {
               const minutes = index * timeScale;
               return <div key={index} className="absolute top-0 h-full border-l border-slate-300" style={{ left: minutes * minuteWidth }}><span className="ml-1 whitespace-nowrap text-[11px] font-black text-slate-700">{timeLabel(minutes)}</span></div>;
-            })}</div></div>
+              })}</div><div className="sticky right-0 z-30 flex w-36 shrink-0 items-center justify-around border-l border-slate-200 bg-slate-100 text-[10px] font-black text-slate-700"><span>AM</span><span>PM</span><span>Total</span></div></div>
         {!channels.length && <div className="flex h-44 items-center justify-center text-sm text-slate-400">ยังไม่มีช่อง · อัปโหลด Excel หรือเพิ่มช่องเพื่อเริ่มต้น</div>}
-        {channels.map((channel, idx) => { const jobs = byChannel.get(channel) || []; return <div key={channel} className="flex border-b border-slate-200" style={{ minHeight: 96 }}>
-          <div className="sticky left-0 z-10 flex w-44 shrink-0 flex-col justify-center gap-2 border-r border-slate-200 bg-white px-3 shadow-sm"><div className="flex items-center justify-between gap-1"><div className="min-w-0"><div className="truncate text-sm font-black text-blue-900" title={channel}>{channel}</div><div className="text-[10px] font-bold uppercase tracking-wide text-slate-400">PLAN · {jobs.length} jobs</div></div><div className="flex shrink-0 gap-1"><button type="button" aria-label={`แก้ชื่อ ${channel}`} onClick={() => renameChannel(channel)} className="rounded p-1 text-blue-600 hover:bg-blue-50"><Pencil size={14}/></button><button type="button" aria-label={`ลบ ${channel}`} onClick={() => removeChannel(channel)} className="rounded p-1 text-rose-600 hover:bg-rose-50"><Trash2 size={14}/></button></div></div><div className="h-1 rounded-full bg-gradient-to-r from-blue-600 to-sky-400"/></div>
-          <div className="relative" style={{ width: dayWidth, minHeight: 96, backgroundColor: idx % 2 ? '#f8fafc' : '#ffffff', backgroundImage: 'linear-gradient(to right, #e2e8f0 1px, transparent 1px)', backgroundSize: `${SLOT_WIDTH}px 100%` }}>
-            {jobs.map((plan, n) => <button type="button" key={plan.id} onClick={() => setSelected(plan)} title={`${plan.route || plan.truckName} · ${timeLabel(plan.start)}–${timeLabel(plan.end)}`} className="absolute top-4 flex h-16 flex-col justify-center overflow-hidden rounded-lg border border-blue-400 bg-gradient-to-r from-blue-600 to-blue-500 px-2 text-left text-white shadow-md transition hover:from-blue-700 hover:to-blue-600 focus:outline-none focus:ring-2 focus:ring-amber-400" style={{ left: plan.start * minuteWidth, width: Math.max(3, (plan.end - plan.start) * minuteWidth), zIndex: n + 1 }}><span className="truncate text-[11px] font-black">{plan.route || plan.truckName || plan.group || 'PLAN'}</span><span className="truncate text-[10px] font-semibold text-blue-100">{timeLabel(plan.start)}–{timeLabel(plan.end)}</span><span className="truncate text-[10px] text-blue-100">{plan.truckName || plan.company}</span></button>)}
+        {channels.map((channel, idx) => { const jobs = byChannel.get(channel) || []; const positioned = layoutByChannel.get(channel) || []; const lanes = Math.max(1, ...positioned.map(p => p.lane + 1)); const rowHeight = Math.max(82, lanes * 56 + 14); const am = jobs.filter(p => p.start < 720).length; const pm = jobs.length - am; return <div key={channel} className="flex border-b border-slate-200" style={{ minHeight: rowHeight }}>
+          <div className="sticky left-0 z-10 flex w-44 shrink-0 flex-col justify-center gap-2 border-r border-slate-200 bg-white px-3 shadow-sm"><div className="flex items-center justify-between gap-1"><div className="min-w-0"><div className="truncate text-sm font-black text-blue-900" title={channel}>{channel}</div><div className="text-[10px] font-bold uppercase tracking-wide text-slate-400">PLAN · {jobs.length} jobs</div></div><div className="flex shrink-0 gap-1"><button type="button" aria-label={`แก้ชื่อ ${channel}`} onClick={() => renameChannel(channel)} className="rounded p-1 text-blue-600 hover:bg-blue-50"><Pencil size={14}/></button><button type="button" aria-label={`ลบ ${channel}`} onClick={() => removeChannel(channel)} className="rounded p-1 text-rose-600 hover:bg-rose-50"><Trash2 size={14}/></button></div></div><div className="h-1 rounded-full bg-slate-300"/></div>
+          <div className="relative shrink-0" style={{ width: dayWidth, minHeight: rowHeight, backgroundColor: idx % 2 ? '#fafbfc' : '#ffffff', backgroundImage: `linear-gradient(to right, #e7ebef 1px, transparent 1px), linear-gradient(to right, #b4c0cd 1px, transparent 1px)`, backgroundSize: `${5 * minuteWidth}px 100%, ${60 * minuteWidth}px 100%` }}>
+              {positioned.map(({ plan, lane }) => <button type="button" key={plan.id} onClick={() => setSelected(plan)} title={`${plan.route || plan.truckName} · ${timeLabel(plan.start)}–${timeLabel(plan.end)}`} className="absolute flex flex-col items-center justify-center overflow-hidden border px-1 text-center focus:outline-none focus:ring-2 focus:ring-slate-600" style={{ top: 8 + lane * 56, height: 50, left: plan.start * minuteWidth, width: Math.max(3, (plan.end - plan.start) * minuteWidth), backgroundColor: PLAN_FILL, borderColor: PLAN_BORDER, color: PLAN_TEXT }}><span className="w-full truncate text-[10px] font-black">{plan.route || plan.truckName || plan.group || 'PLAN'}</span><span className="w-full truncate text-[9px] font-semibold">{timeLabel(plan.start)}–{timeLabel(plan.end)}</span><span className="w-full truncate text-[9px]">{plan.end - plan.start} MIN</span></button>)}
           </div>
+          <div className="sticky right-0 z-10 flex w-36 shrink-0 items-center justify-around border-l border-slate-200 bg-white text-center text-xs font-bold text-slate-700"><div><div className="text-[10px] text-slate-500">AM</div>{am}</div><div><div className="text-[10px] text-slate-500">PM</div>{pm}</div><div><div className="text-[10px] text-slate-500">Total</div>{jobs.length}</div></div>
         </div>; })}
       </div></div>
     </section>
