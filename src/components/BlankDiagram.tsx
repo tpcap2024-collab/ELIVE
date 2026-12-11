@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Expand, Minimize2, Layers3, Upload, Plus, Pencil, Trash2, X } from 'lucide-react';
+import { Expand, Minimize2, Layers3, Upload, Pencil, Trash2, X } from 'lucide-react';
 import * as XLSX from 'xlsx';
 
 type Plan = { id: string; channel: string; start: number; end: number; route: string; company: string; truckName: string; truckType: string; driver: string; phone: string; project: string; group: string };
@@ -82,7 +82,6 @@ function parseWorkbook(file: ArrayBuffer): { plans: Plan[]; channels: string[]; 
 export default function BlankDiagram() {
   const [channels, setChannels] = useState<string[]>([]);
   const [plans, setPlans] = useState<Plan[]>([]);
-  const [newChannel, setNewChannel] = useState('');
   const [selected, setSelected] = useState<Plan | null>(null);
   const [message, setMessage] = useState('อัปโหลด ELIVE Master Plan Template เพื่อสร้างช่องและแผนอัตโนมัติ');
   const [busy, setBusy] = useState(false);
@@ -109,12 +108,6 @@ export default function BlankDiagram() {
     } catch (error) { setMessage(error instanceof Error ? error.message : 'ไม่สามารถอ่านไฟล์ได้'); }
     finally { setBusy(false); if (fileRef.current) fileRef.current.value = ''; }
   }
-  function addChannel() {
-    const name = newChannel.trim();
-    if (!name) return;
-    if (channels.some(c => key(c) === key(name))) { setMessage('ชื่อช่องนี้มีอยู่แล้ว'); return; }
-    setChannels(old => [...old, name]); setNewChannel(''); setMessage(`เพิ่มช่อง ${name} แล้ว`);
-  }
   function renameChannel(old: string) {
     const name = window.prompt('ชื่อช่องใหม่', old)?.trim();
     if (!name || name === old) return;
@@ -132,8 +125,6 @@ export default function BlankDiagram() {
   return <div ref={fullscreenRef} className={`flex min-h-0 flex-col p-2 text-slate-800 sm:p-3 ${fullscreen ? 'h-dvh overflow-hidden bg-slate-100' : 'h-[calc(100dvh-96px)] bg-slate-50'}`}>
     <header className="mb-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
       <div className="flex flex-wrap items-center gap-2">
-        <input aria-label="ชื่อช่องใหม่" value={newChannel} onChange={e => setNewChannel(e.target.value)} onKeyDown={e => e.key === 'Enter' && addChannel()} placeholder="ชื่อช่องใหม่ เช่น A1" maxLength={50} className="w-48 rounded-lg border border-slate-300 px-3 py-2 text-sm"/>
-        <button type="button" onClick={addChannel} className="flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white"><Plus size={16}/> เพิ่มช่อง</button>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <label htmlFor="blank-time-scale" className="text-xs font-bold text-slate-600">Time Scale</label>
           <select id="blank-time-scale" aria-label="ความละเอียดช่องเวลา" value={timeScale} onChange={e => setTimeScale(Number(e.target.value) as TimeScale)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800">
@@ -146,7 +137,7 @@ export default function BlankDiagram() {
       </div>
       {message && !message.startsWith('อัปโหลดสำเร็จ:') && !message.startsWith('อัปโหลด ELIVE Master Plan Template') && !message.startsWith('เพิ่มช่อง ') && message !== 'ล้างข้อมูลทดลองแล้ว' && <p role="alert" className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{message}</p>}
     </header>
-    <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm" aria-label="Blank Platform Diagram">
+    {plans.length > 0 && <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm" aria-label="Blank Platform Diagram">
       <div className="min-h-0 flex-1 overflow-auto"><div style={{ minWidth: 176 + dayWidth + 144 }}>
         {!channels.length && <div className="flex h-44 items-center justify-center text-sm text-slate-400">ยังไม่มีช่อง · อัปโหลด Excel หรือเพิ่มช่องเพื่อเริ่มต้น</div>}
         {channels.map((channel, idx) => { const jobs = byChannel.get(channel) || []; const positioned = layoutByChannel.get(channel) || []; const lanes = Math.max(1, ...positioned.map(p => p.lane + 1)); const rowHeight = Math.max(82, lanes * 56 + 14); const fullRowHeight = rowHeight + 45; const am = jobs.filter(p => p.start < 720).length; const pm = jobs.length - am; return <div key={channel} className="border-b-2 border-slate-600"><div className="sticky left-0 z-10 flex h-6 items-center justify-between border-b border-slate-700 bg-slate-600 px-3 text-[11px] font-bold text-white"><span>{channel}</span><span>{jobs.length} TRIPS</span></div><div className="flex" style={{ minHeight: fullRowHeight }}>
@@ -168,7 +159,7 @@ export default function BlankDiagram() {
           </div>
         </div></div>; })}
       </div></div>
-    </section>
+    </section>}
 
     {selected && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4" onMouseDown={e => { if (e.target === e.currentTarget) setSelected(null); }}><div role="dialog" aria-modal="true" aria-label="รายละเอียดแผน" className="w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-2xl"><div className="flex items-center justify-between bg-gradient-to-r from-slate-900 to-blue-900 px-5 py-4 text-white"><div><p className="text-xs font-bold text-blue-200">PLAN DETAILS</p><h2 className="text-lg font-black">{selected.channel} · {selected.route || selected.truckName || 'PLAN'}</h2></div><button type="button" onClick={() => setSelected(null)} className="rounded-lg p-2 hover:bg-white/10"><X size={20}/></button></div><dl className="grid grid-cols-2 gap-3 p-5 text-sm">{([['Doc',selected.channel],['Plan ETA',timeLabel(selected.start)],['Plan ETD',timeLabel(selected.end)],['Route',selected.route],['Company',selected.company],['Truck Name',selected.truckName],['Truck type',selected.truckType],['Driver name',selected.driver],['Tel driver',selected.phone],['Project',selected.project],['Group Code',selected.group]] as const).map(([label,value]) => <div key={label} className="rounded-lg border border-slate-100 bg-slate-50 p-3"><dt className="text-[11px] font-bold uppercase text-slate-400">{label}</dt><dd className="break-words font-bold text-slate-800">{value || '-'}</dd></div>)}</dl></div></div>}
   </div>;
