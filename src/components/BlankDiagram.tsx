@@ -70,7 +70,7 @@ export default function BlankDiagram() {
   const [timeScale, setTimeScale] = useState<TimeScale>(60);
   const minuteWidth = SLOT_WIDTH / timeScale;
   const dayWidth = 1440 * minuteWidth;
-  const tickCount = 1440 / timeScale;
+  
   useEffect(() => { const sync = () => setFullscreen(document.fullscreenElement === fullscreenRef.current); document.addEventListener('fullscreenchange', sync); return () => document.removeEventListener('fullscreenchange', sync); }, []);
   async function toggleFullscreen() { try { if (document.fullscreenElement === fullscreenRef.current) await document.exitFullscreen(); else if (!document.fullscreenElement) await fullscreenRef.current?.requestFullscreen(); } catch { setMessage('เบราว์เซอร์นี้ไม่อนุญาต Full Screen'); } }
   const byChannel = useMemo(() => new Map(channels.map(c => [c, plans.filter(p => key(p.channel) === key(c))])), [channels, plans]);
@@ -125,11 +125,19 @@ export default function BlankDiagram() {
     <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm" aria-label="Blank Platform Diagram">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-600 px-4 py-3 text-white"><div className="flex items-center gap-2"><Layers3 size={18}/><span className="text-sm font-black uppercase tracking-wide">PLATFORM DIAGRAM</span><span className="rounded-md bg-white/20 px-2 py-0.5 text-[10px] font-bold">PLAN VIEW</span></div><span className="text-xs text-slate-300">{channels.length} channels · {plans.length} scheduled jobs</span></div>
       <div className="overflow-auto" style={{ maxHeight: fullscreen ? 'calc(100vh - 245px)' : '68vh' }}><div style={{ minWidth: 176 + dayWidth + 144 }}>
-        <div className="sticky top-0 z-20 flex h-14 border-b border-slate-200 bg-slate-100"><div className="sticky left-0 z-30 flex w-44 shrink-0 items-center justify-center border-r border-slate-200 bg-slate-100 text-xs font-black text-slate-700">DOCK / CHANNEL</div><div className="relative shrink-0" style={{ width: dayWidth }}>{Array.from({ length: tickCount + 1 }, (_, index) => {
-              const minutes = index * timeScale;
-              return <div key={index} className="absolute top-0 h-full border-l border-slate-300" style={{ left: minutes * minuteWidth }}><span className="ml-1 whitespace-nowrap text-[11px] font-black text-slate-700">{timeLabel(minutes)}</span></div>;
-              })}</div><div className="sticky right-0 z-30 flex w-36 shrink-0 items-center justify-around border-l border-slate-200 bg-slate-100 text-[10px] font-black text-slate-700"><span>AM</span><span>PM</span><span>Total</span></div></div>
-        {!channels.length && <div className="flex h-44 items-center justify-center text-sm text-slate-400">ยังไม่มีช่อง · อัปโหลด Excel หรือเพิ่มช่องเพื่อเริ่มต้น</div>}
+        <div className="sticky top-0 z-20 flex border-b border-slate-300 bg-slate-100">
+            <div className="sticky left-0 z-30 flex w-44 shrink-0 flex-col items-center justify-center border-r border-slate-300 bg-slate-100 text-[10px] font-bold text-slate-700"><span>DOCK / CHANNEL</span><span className="mt-1 text-[9px]">TIME (min)</span></div>
+            <div className="relative shrink-0" style={{ width: dayWidth, height: 45 }}>
+              <div className="absolute inset-x-0 top-0 h-[24px] border-b border-slate-400">
+                {Array.from({ length: 24 }, (_, hour) => <div key={hour} className="absolute top-0 flex h-full items-center justify-center border-l border-slate-500 text-[11px] font-black text-slate-800" style={{ left: hour * 60 * minuteWidth, width: 60 * minuteWidth }}>{String(hour).padStart(2, '0')}:00</div>)}
+              </div>
+              <div className="absolute inset-x-0 bottom-0 h-[21px]">
+                {Array.from({ length: 288 }, (_, index) => { const minuteOfDay = index * 5; return <div key={index} className="absolute top-0 flex h-full items-start justify-center border-l border-slate-200 pt-[2px] text-[8px] text-slate-600" style={{ left: minuteOfDay * minuteWidth, width: 5 * minuteWidth, borderLeftColor: minuteOfDay % 60 === 0 ? '#64748b' : '#d9e0e8' }}>{minuteOfDay % 60 === 0 ? '' : minuteOfDay % 60}</div>; })}
+              </div>
+            </div>
+            <div className="sticky right-0 z-30 flex w-36 shrink-0 items-center justify-around border-l border-slate-300 bg-slate-100 text-[10px] font-black text-slate-700"><span>AM</span><span>PM</span><span>Total</span></div>
+          </div>
+          {!channels.length && <div className="flex h-44 items-center justify-center text-sm text-slate-400">ยังไม่มีช่อง · อัปโหลด Excel หรือเพิ่มช่องเพื่อเริ่มต้น</div>}
         {channels.map((channel, idx) => { const jobs = byChannel.get(channel) || []; const positioned = layoutByChannel.get(channel) || []; const lanes = Math.max(1, ...positioned.map(p => p.lane + 1)); const rowHeight = Math.max(82, lanes * 56 + 14); const am = jobs.filter(p => p.start < 720).length; const pm = jobs.length - am; return <div key={channel} className="flex border-b border-slate-200" style={{ minHeight: rowHeight }}>
           <div className="sticky left-0 z-10 flex w-44 shrink-0 flex-col justify-center gap-2 border-r border-slate-200 bg-white px-3 shadow-sm"><div className="flex items-center justify-between gap-1"><div className="min-w-0"><div className="truncate text-sm font-black text-blue-900" title={channel}>{channel}</div><div className="text-[10px] font-bold uppercase tracking-wide text-slate-400">PLAN · {jobs.length} jobs</div></div><div className="flex shrink-0 gap-1"><button type="button" aria-label={`แก้ชื่อ ${channel}`} onClick={() => renameChannel(channel)} className="rounded p-1 text-blue-600 hover:bg-blue-50"><Pencil size={14}/></button><button type="button" aria-label={`ลบ ${channel}`} onClick={() => removeChannel(channel)} className="rounded p-1 text-rose-600 hover:bg-rose-50"><Trash2 size={14}/></button></div></div><div className="h-1 rounded-full bg-slate-300"/></div>
           <div className="relative shrink-0" style={{ width: dayWidth, minHeight: rowHeight, backgroundColor: idx % 2 ? '#fafbfc' : '#ffffff', backgroundImage: `linear-gradient(to right, #e7ebef 1px, transparent 1px), linear-gradient(to right, #b4c0cd 1px, transparent 1px)`, backgroundSize: `${5 * minuteWidth}px 100%, ${60 * minuteWidth}px 100%` }}>
