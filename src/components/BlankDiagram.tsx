@@ -22,14 +22,14 @@ function planSegments(plan: Plan) {
 }
 const PLAN_TEXT = '#243447';
 function HourMinuteRuler({ minuteWidth, dayWidth }: { minuteWidth: number; dayWidth: number }) {
-  return <div className="relative shrink-0 bg-slate-100" style={{ width: dayWidth, height: 45, backgroundImage: `linear-gradient(to right, #e5e9ee 1px, transparent 1px)`, backgroundSize: `${5 * minuteWidth}px 100%` }}>
+  return <div className="relative shrink-0 bg-slate-100" style={{ width: dayWidth, height: 34, backgroundImage: `linear-gradient(to right, #e5e9ee 1px, transparent 1px)`, backgroundSize: `${5 * minuteWidth}px 100%` }}>
     {[8, 20].map(hour => <div key={hour} aria-hidden="true" className="absolute inset-y-0 bg-slate-300/60" style={{ left: hour * 60 * minuteWidth, width: 60 * minuteWidth }} />)}
-    <div className="absolute inset-x-0 top-0 h-[24px] border-b border-slate-400">
+    <div className="absolute inset-x-0 top-0 h-[18px] border-b border-slate-400">
       {Array.from({ length: 24 }, (_, hour) => <div key={hour} className="absolute top-0 flex h-full items-center justify-center border-l border-slate-500 text-[11px] font-black text-slate-800" style={{ left: hour * 60 * minuteWidth, width: 60 * minuteWidth }}>{String((hour + 4) % 24).padStart(2, '0')}:00</div>)}
       <span className="absolute right-0 top-0 z-10 -translate-x-1 rounded-sm bg-slate-100 px-1 text-[9px] font-bold text-slate-600" title="04:00 ของวันถัดไป">04:00</span>
     </div>
-    <div className="absolute inset-x-0 bottom-0 h-[21px]">
-      {Array.from({ length: 288 }, (_, index) => { const minuteOfDay = (index + 1) * 5; return <div key={index} className="absolute top-0 flex h-full items-start justify-center border-l border-slate-200 pt-[2px] text-[8px] text-slate-600" style={{ left: (minuteOfDay - 5) * minuteWidth, width: 5 * minuteWidth, borderRight: minuteOfDay % 60 === 0 ? '1px solid #64748b' : '1px solid #d9e0e8', borderLeft: 'none' }}>{minuteOfDay % 60 === 0 ? 60 : minuteOfDay % 60}</div>; })}
+    <div className="absolute inset-x-0 bottom-0 h-[16px]">
+      {Array.from({ length: 288 }, (_, index) => { const minuteOfDay = (index + 1) * 5; return <div key={index} className="absolute top-0 flex h-full items-start justify-center border-l border-slate-200 pt-[1px] text-[8px] text-slate-600" style={{ left: (minuteOfDay - 5) * minuteWidth, width: 5 * minuteWidth, borderRight: minuteOfDay % 60 === 0 ? '1px solid #64748b' : '1px solid #d9e0e8', borderLeft: 'none' }}>{minuteOfDay % 60 === 0 ? 60 : minuteOfDay % 60}</div>; })}
     </div>
   </div>;
 }
@@ -140,7 +140,7 @@ export default function BlankDiagram() {
     {plans.length > 0 && <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm" aria-label="Blank Platform Diagram">
       <div className="min-h-0 flex-1 overflow-auto"><div style={{ minWidth: 176 + dayWidth + 144 }}>
         {!channels.length && <div className="flex h-44 items-center justify-center text-sm text-slate-400">ยังไม่มีช่อง · อัปโหลด Excel หรือเพิ่มช่องเพื่อเริ่มต้น</div>}
-        {channels.map((channel, idx) => { const jobs = byChannel.get(channel) || []; const positioned = layoutByChannel.get(channel) || []; const lanes = Math.max(1, ...positioned.map(p => p.lane + 1)); const rowHeight = Math.max(82, lanes * 56 + 14); const fullRowHeight = rowHeight + 45; const am = jobs.filter(p => p.start < 720).length; const pm = jobs.length - am; return <div key={channel} className="border-b-2 border-slate-600"><div className="sticky left-0 z-10 flex h-6 items-center justify-between border-b border-slate-700 bg-slate-600 px-3 text-[11px] font-bold text-white"><span>{channel}</span><span>{jobs.length} TRIPS</span></div><div className="flex" style={{ minHeight: fullRowHeight }}>
+        {channels.map((channel, idx) => { const jobs = byChannel.get(channel) || []; const positioned = layoutByChannel.get(channel) || []; const lanes = Math.max(1, ...positioned.map(p => p.lane + 1)); const rowHeight = Math.max(82, lanes * 56 + 14); const fullRowHeight = rowHeight + 34; const am = jobs.filter(p => p.start < 720).length; const pm = jobs.length - am; return <div key={channel} className="border-b-2 border-slate-600"><div className="flex" style={{ minHeight: fullRowHeight }}>
           <div className="sticky left-0 z-10 flex w-44 shrink-0 items-center justify-between gap-1 border-r border-slate-400 bg-white px-3">
             <span className="truncate text-sm font-black text-slate-800" title={channel}>{channel}</span>
             <div className="flex shrink-0 items-center"><button type="button" aria-label={`แก้ชื่อ ${channel}`} onClick={() => renameChannel(channel)} className="rounded p-1 text-blue-600"><Pencil size={14}/></button><button type="button" aria-label={`ลบ ${channel}`} onClick={() => removeChannel(channel)} className="rounded p-1 text-rose-600"><Trash2 size={14}/></button></div>
@@ -154,7 +154,7 @@ export default function BlankDiagram() {
               </div>
             </div>
           <div className="sticky right-0 z-10 flex w-36 shrink-0 flex-col border-l border-slate-300 bg-white text-center">
-            <div className="grid h-[45px] shrink-0 grid-cols-3 items-center border-b border-slate-300 bg-slate-100 text-[9px] font-black text-slate-700"><span>AM Total</span><span>PM Total</span><span>Total</span></div>
+            <div className="grid h-[34px] shrink-0 grid-cols-3 items-center border-b border-slate-300 bg-slate-100 text-[9px] font-black text-slate-700"><span>AM Total</span><span>PM Total</span><span>Total</span></div>
             <div className="grid flex-1 grid-cols-3 items-center text-base font-black"><span className="text-amber-700">{am}</span><span className="text-blue-700">{pm}</span><span className="text-slate-900">{jobs.length}</span></div>
           </div>
         </div></div>; })}
