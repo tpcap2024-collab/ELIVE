@@ -280,7 +280,6 @@ function isWaitingToUnload(truck: Truck, location: GpsLocation | undefined, now 
   const age = now - dashboardGpsTime(location);
   return Number.isFinite(age) && age >= 0 && age <= 300000 && String(truck.planDate || '').slice(0, 10) === getBangkokDateFromDate(new Date(now)) && isInsideTpcapSite(location.latitude, location.longitude);
 }
-const GPS_LOST_DISPLAY_GRACE_MINUTES = 30;
 
 export default function App() {
   const [trucks, setTrucks] = useState<Truck[]>(mockTrucks);
@@ -901,12 +900,30 @@ export default function App() {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(planDate) || !/^\d{1,2}:\d{2}$/.test(planEta)) return false;
     const plannedEta = new Date(`${planDate}T${planEta}:00+07:00`);
     if (Number.isNaN(plannedEta.getTime())) return false;
-    const graceDeadline = plannedEta.getTime() + GPS_LOST_DISPLAY_GRACE_MINUTES * 60 * 1000;
-    if (Date.now() < graceDeadline) return false;
+    if (Date.now() < plannedEta.getTime()) return false;
     const plate = normalizeLicensePlate(truck.licensePlate);
     const latestGpsTime = plate ? latestGpsTimeByPlate.get(plate) : undefined;
     return !latestGpsTime || getBangkokDateFromDate(latestGpsTime) !== planDate;
   }, [latestGpsTimeByPlate]);
+
+  // Keep manual ETA work available across menu changes in this signed-in browser session.
+  const [manualStampTrips, setManualStampTrips] = useState<Set<string>>(() => new Set());
+  const manualStampKey = (truck: Truck) => JSON.stringify([authenticatedUser?.username, truck.planDate, truck.id]);
+  const isManualStampTrip = (truck: Truck) => manualStampTrips.has(manualStampKey(truck));
+  const handleWarehouseStamp = async (id: string, updates: Partial<Truck>) => {
+    const truck = trucksRef.current.find(item => item.id === id);
+    if (!truck || !authenticatedUser) throw new Error('Truck or session unavailable');
+    const key = manualStampKey(truck);
+    const starting = updates.stampEta !== undefined;
+    if (starting && !isFrontendGpsLost(truck)) throw new Error('GPS LOST required');
+    if (!starting && !isFrontendGpsLost(truck) && !isManualStampTrip(truck)) throw new Error('Manual ETA required');
+    if (starting) setManualStampTrips(previous => new Set(previous).add(key));
+    try { await handleUpdateTruck(id, updates); }
+    catch (error) {
+      if (starting) setManualStampTrips(previous => { const next = new Set(previous); next.delete(key); return next; });
+      throw error;
+    }
+  };
 
   const kpiTrucks = useMemo(
     () =>
@@ -1694,7 +1711,7 @@ export default function App() {
               <main className="flex-1 overflow-hidden"><IncidentCenter trucks={actionCenterTrucks} onUpdateTruck={handleUpdateTruck} /></main>
             )}
             {canStamp && currentView === 'warehouse' && (
-              <main className="flex-1 overflow-hidden"><WarehouseStamp trucks={inboundTrucks} onUpdateTruck={handleUpdateTruck} /></main>
+              <main className="flex-1 overflow-hidden"><WarehouseStamp trucks={inboundTrucks} isGpsLost={isFrontendGpsLost} isManualStampTrip={isManualStampTrip} onUpdateTruck={handleWarehouseStamp} /></main>
             )}
           </>
         )}
