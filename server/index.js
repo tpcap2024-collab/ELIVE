@@ -6,7 +6,7 @@ import { createClient } from 'redis';
 
 const app = express();
 const PORT = Number(process.env.PORT || 10000);
-const API_VERSION = '93';
+const API_VERSION = '94';
 
 const RAW_APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL || '';
 const APPS_SCRIPT_URL = String(RAW_APPS_SCRIPT_URL)
@@ -353,23 +353,48 @@ const GPS_PUSH_KEY = 'elive:gps:latest';
 // Explicit cutover switches. Default off; ingestion remains independent.
 const GPS_PUSH_READ_ENABLED = GPS_PUSH_ENABLED && process.env.GPS_PUSH_READ_ENABLED === 'true';
 const GPS_PUSH_WORKER_ENABLED = GPS_PUSH_READ_ENABLED && process.env.GPS_PUSH_WORKER_ENABLED === 'true';
-async function readPushedGpsRows(now = Date.now()) {
+async function readPushedGpsRows(now = Date.now(), displayOnly = false) {
   const raw = await requireRedisClient().get(GPS_PUSH_KEY);
   if (!raw) return null;
   const snapshot = JSON.parse(raw);
   if (!Number.isFinite(snapshot.batchMs) || snapshot.batchMs > now + 30000 || now - snapshot.batchMs > 300000) return null;
   if (!snapshot.entries || typeof snapshot.entries !== 'object') return null;
-  const rows = Object.values(snapshot.entries).filter(item => Array.isArray(item?.row) && item.row.length === 10 && Number.isFinite(item.receivedMs) && item.receivedMs <= now + 30000 && now - item.receivedMs <= 300000 && Number.isFinite(item.gpsMs) && item.gpsMs <= now + 30000).map(item => item.row);
+  const rows = Object.values(snapshot.entries).filter(item => Array.isArray(item?.row) && item.row.length === 10 && Number.isFinite(item.receivedMs) && item.receivedMs <= now + 30000 && now - item.receivedMs <= (displayOnly ? 86400000 : 300000) && Number.isFinite(item.gpsMs) && item.gpsMs <= now + 30000).map(item => item.row);
   if (!rows.length) return null;
   // Stable header aliases understood by existing worker and dashboard parsers.
   return { rows: [['GPS ID','Truck Name','Latitude','Longitude','Speed','Heading','Station','GPS Time','GPS Status','Received At'], ...rows], batchMs: snapshot.batchMs };
 }
 async function overlayPushedGps(result, required = false) {
   let pushed;
-  try { pushed = await readPushedGpsRows(); } catch (error) { if (required) throw error; }
+  try { pushed = await readPushedGpsRows(Date.now(), !required); } catch (error) { if (required) throw error; }
   if (!pushed) {
     if (required) throw new Error('GPS_PUSH_FRESH_SNAPSHOT_UNAVAILABLE');
     return { ...result, gpsSource: 'legacy-fallback' };
+  }
+  if (!required) {
+    // Display only: preserve legacy rows for plates missing from the push snapshot.
+    // Keep original GPS timestamps; never promote a cached location to a fresh event.
+    const legacy = Array.isArray(result.realtime?.gps) ? result.realtime.gps : [];
+    const headers = (legacy[0] || []).map(normalizeGpsHeader);
+    const aliases = [['GPS ID','GPSID','\u0e23\u0e2b\u0e31\u0e2a GPS'],['License Plate','Truck Name','Plate','\u0e17\u0e30\u0e40\u0e1a\u0e35\u0e22\u0e19\u0e23\u0e16'],['Latitude','Lat','\u0e25\u0e30\u0e15\u0e34\u0e08\u0e39\u0e14'],['Longitude','Lng','Lon','\u0e25\u0e2d\u0e07\u0e08\u0e34\u0e08\u0e39\u0e14'],['Speed','\u0e04\u0e27\u0e32\u0e21\u0e40\u0e23\u0e47\u0e27'],['Heading','Direction','\u0e17\u0e34\u0e28\u0e17\u0e32\u0e07'],['Station','Location','\u0e2a\u0e16\u0e32\u0e19\u0e35'],['GPS Time','GPS Datetime','\u0e40\u0e27\u0e25\u0e32 GPS'],['GPS Status','Status','\u0e2a\u0e16\u0e32\u0e19\u0e30'],['Received At','Fetched At','Update Time','\u0e40\u0e27\u0e25\u0e32\u0e17\u0e35\u0e48\u0e23\u0e30\u0e1a\u0e1a\u0e14\u0e36\u0e07\u0e02\u0e49\u0e2d\u0e21\u0e39\u0e25','\u0e40\u0e27\u0e25\u0e32\u0e23\u0e31\u0e1a\u0e02\u0e49\u0e2d\u0e21\u0e39\u0e25']];
+    const indexes = aliases.map(names => names.map(normalizeGpsHeader).map(name => headers.indexOf(name)).find(index => index >= 0) ?? -1);
+    // Keep all original rows and their schema if it cannot be mapped safely.
+    if (legacy.length > 1 && [1,2,3,7,9].some(i => indexes[i] < 0)) return { ...result, gpsSource: 'legacy-fallback', gpsMergeReason: 'LEGACY_HEADER_UNMAPPED' };
+    const pushedByPlate = new Map(pushed.rows.slice(1).map(row => [normalizeLicensePlate(row[1]), row]));
+    const seen = new Set();
+    const merged = [];
+    let fallbackRows = 0;
+    const time = row => { try { return parseBangkokDateTime(row[7], 'gpsTime').getTime(); } catch { return -Infinity; } };
+    for (const legacyRow of legacy.slice(1)) {
+      if (!Array.isArray(legacyRow)) continue;
+      const row = indexes.map(index => index < 0 ? '' : (legacyRow[index] ?? ''));
+      const plate = normalizeLicensePlate(row[1]);
+      const replacement = pushedByPlate.get(plate);
+      if (replacement && time(replacement) >= time(row)) { merged.push(replacement); seen.add(plate); }
+      else { merged.push(row); fallbackRows++; if (replacement) seen.add(plate); }
+    }
+    for (const [plate,row] of pushedByPlate) if (!seen.has(plate)) merged.push(row);
+    return { ...result, realtime: { ...result.realtime, gps: [pushed.rows[0], ...merged] }, gpsSource: fallbackRows ? 'redis-gps-push-merged' : 'redis-gps-push', gpsBatchAt: new Date(pushed.batchMs).toISOString(), gpsLegacyFallbackRows: fallbackRows };
   }
   return { ...result, realtime: { ...result.realtime, gps: pushed.rows }, gpsSource: 'redis-gps-push', gpsBatchAt: new Date(pushed.batchMs).toISOString() };
 }
@@ -6246,6 +6271,8 @@ app.get('/api/trucks', requireAuthentication, requirePermission('VIEW_DASHBOARD'
         effectivePlanDate: dateText,
         gpsSource: realtimeResult.gpsSource || 'legacy',
         gpsBatchAt: realtimeResult.gpsBatchAt || null,
+        gpsLegacyFallbackRows: realtimeResult.gpsLegacyFallbackRows || 0,
+        gpsMergeReason: realtimeResult.gpsMergeReason || null,
         cacheAgeSeconds: Math.max(0, Math.round(realtimeResult.fallbackAgeMs / 1000)),
         realtimeFallbackUsed: realtimeResult.fallbackUsed,
         sharedRealtimeSnapshot: true,
