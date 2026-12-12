@@ -6,7 +6,7 @@ import { createClient } from 'redis';
 
 const app = express();
 const PORT = Number(process.env.PORT || 10000);
-const API_VERSION = '98';
+const API_VERSION = '99';
 
 const RAW_APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL || '';
 const APPS_SCRIPT_URL = String(RAW_APPS_SCRIPT_URL)
@@ -1224,6 +1224,41 @@ async function clearGpsWorkerDailyPlanCache(dateText = null) {
     if (result.keys.length) deletedCount += await client.del(result.keys);
   } while (cursor !== '0');
   return deletedCount;
+}
+// V99: verified Actual cache, independent of display fallback. All POSTs invalidate it.
+const GPS_WORKER_ACTUAL_CACHE_ENABLED = GPS_PUSH_WORKER_ENABLED && process.env.GPS_WORKER_ACTUAL_CACHE_ENABLED === 'true';
+const GPS_WORKER_ACTUAL_KEY = 'elive:gps-worker:verified-actual:v99';
+const GPS_WORKER_ACTUAL_REVISION_KEY = 'elive:gps-worker:actual-revision:v99';
+const GPS_WORKER_ACTUAL_MAX_AGE_MS = 120000;
+async function getActualRevision(client) {
+  return String(await client.get(GPS_WORKER_ACTUAL_REVISION_KEY) || '0');
+}
+async function readVerifiedActual(client, date) {
+  // Atomic read of cache and revision while no mutation is active.
+  const raw = await client.eval("if redis.call('EXISTS',KEYS[1]) == 1 then return nil end; local raw=redis.call('GET',KEYS[2]); if not raw then return nil end; local s=cjson.decode(raw); if s.revision ~= (redis.call('GET',KEYS[3]) or '0') then return nil end; return raw", {keys:[APPS_SCRIPT_MUTATION_LOCK_KEY,GPS_WORKER_ACTUAL_KEY,GPS_WORKER_ACTUAL_REVISION_KEY],arguments:[]});
+  if (!raw) return null;
+  const snapshot = JSON.parse(raw);
+  const age = Date.now() - snapshot.verifiedAtMs;
+  if (snapshot.date !== date || !Number.isFinite(age) || age < 0 || age > GPS_WORKER_ACTUAL_MAX_AGE_MS || !Array.isArray(snapshot.actual) || !Array.isArray(snapshot.actual[0])) return null;
+  return snapshot;
+}
+async function getVerifiedWorkerRealtime(date, allowCache) {
+  if (!GPS_WORKER_ACTUAL_CACHE_ENABLED || !allowCache) return synchronizeGpsWorkerRealtime({requireFresh:true});
+  const client = requireRedisClient();
+  const cached = await readVerifiedActual(client,date);
+  if (cached) return {realtime:{actual:cached.actual,gps:[],cachedAt: new Date(cached.verifiedAtMs).toISOString()},source:'redis-worker-verified-actual',fallbackUsed:false,synchronized:false,verifiedRevision:cached.revision,verifiedAtMs:cached.verifiedAtMs};
+  const revision = await getActualRevision(client);
+  const started = Date.now();
+  const fresh = await synchronizeGpsWorkerRealtime({requireFresh:true});
+  if (!fresh.synchronized || fresh.fallbackUsed || !Array.isArray(fresh.realtime?.actual?.[0])) throw new Error('GPS_ACTUAL_FRESH_RESPONSE_UNAVAILABLE');
+  const snapshot = {date,revision,verifiedAtMs:started,actual:fresh.realtime.actual};
+  const accepted = await client.eval("if redis.call('EXISTS',KEYS[1]) == 1 or (redis.call('GET',KEYS[3]) or '0') ~= ARGV[1] then return 0 end; redis.call('SET',KEYS[2],ARGV[2],'EX',120); return 1", {keys:[APPS_SCRIPT_MUTATION_LOCK_KEY,GPS_WORKER_ACTUAL_KEY,GPS_WORKER_ACTUAL_REVISION_KEY],arguments:[revision,JSON.stringify(snapshot)]});
+  if (Number(accepted)!==1) throw new Error('GPS_ACTUAL_CHANGED_DURING_SYNC');
+  return {...fresh,verifiedRevision:revision,verifiedAtMs:started};
+}
+async function assertVerifiedActualCurrent(result, client) {
+  if (result.verifiedRevision === undefined) return;
+  if (await client.exists(APPS_SCRIPT_MUTATION_LOCK_KEY) || await getActualRevision(client) !== result.verifiedRevision || Date.now()-result.verifiedAtMs > GPS_WORKER_ACTUAL_MAX_AGE_MS) throw new Error('GPS_ACTUAL_REVALIDATION_REQUIRED');
 }
 async function writeGpsWorkerRealtimeSnapshot(realtime) {
   const snapshot = {
@@ -2840,7 +2875,9 @@ async function processPendingGpsStamp(pendingId) {
     console.log(JSON.stringify({ logType: 'ELIVE_GPS_STAMP', event: 'PENDING_STAMP_CLAIMED', pendingId, attemptCount }));
 
     const pendingDate = getBangkokDateText(parseBangkokDateTime(record.gpsTime, 'gpsTime'));
-    const latestResult = await getGpsWorkerCycleData(pendingDate);
+    const latestResult = GPS_WORKER_ACTUAL_CACHE_ENABLED
+      ? {data:{plan:(await getGpsWorkerDailyPlan(pendingDate,true)).plan,actual:(await synchronizeGpsWorkerRealtime({requireFresh:true})).realtime.actual}}
+      : await getGpsWorkerCycleData(pendingDate);
     const latestData = latestResult.data;
     const trip = findTripByCodeRun(latestData, record.codeRun);
     if (trip.noWorkAction) {
@@ -3988,8 +4025,8 @@ async function runGpsBackgroundCycle() {
       await writeGpsWorkerStatus(status);
       return status;
     }
-    let realtimeSynchronization = await synchronizeGpsWorkerRealtime({ requireFresh: true });
-    if (!realtimeSynchronization.synchronized || realtimeSynchronization.fallbackUsed || realtimeSynchronization.source !== 'google-apps-script-synchronizer') {
+    let realtimeSynchronization = await getVerifiedWorkerRealtime(operation.operationDate, operation.mode === 'ACTIVE');
+    if (realtimeSynchronization.fallbackUsed || (realtimeSynchronization.source !== 'redis-worker-verified-actual' && (!realtimeSynchronization.synchronized || realtimeSynchronization.source !== 'google-apps-script-synchronizer'))) {
       throw new Error('GPS_FRESH_RESPONSE_UNAVAILABLE');
     }
     if (GPS_PUSH_WORKER_ENABLED && operation.mode === 'ACTIVE') realtimeSynchronization = await overlayPushedGps(realtimeSynchronization, true);
@@ -3997,6 +4034,7 @@ async function runGpsBackgroundCycle() {
     const workerDate = getBangkokDateText(new Date());
     const dailyPlanResult = await getVerifiedWorkerPlan(workerDate, operation.mode === 'ACTIVE');
     if (await client.exists(APPS_SCRIPT_MUTATION_LOCK_KEY)) throw new Error('APPS_SCRIPT_MUTATION_IN_PROGRESS');
+    await assertVerifiedActualCurrent(realtimeSynchronization, client);
     const realtime = realtimeSynchronization.realtime;
     const workerData = {
       plan: dailyPlanResult.plan,
@@ -4023,11 +4061,21 @@ async function runGpsBackgroundCycle() {
     summary.dailyPlanSource = dailyPlanResult.source;
     summary.realtimeSource = realtimeSynchronization.source;
     summary.realtimeFallbackUsed = false;
-    summary.realtimeSynchronized = true;
+    summary.realtimeSynchronized = realtimeSynchronization.synchronized;
+    if (realtimeSynchronization.source === 'redis-worker-verified-actual') summary.cycleInputMode = 'VERIFIED_REDIS_ACTUAL';
     summary.sourceFetchedAt = realtime.cachedAt || new Date().toISOString();
     summary.snapshotWrittenAt = realtime.cachedAt || null;
     const pendingRetrySummary = await processDuePendingGpsStamps();
     summary.pendingRetry = pendingRetrySummary;
+    // Pending writes may change the group state; do not evaluate with pre-write Actual.
+    if (GPS_WORKER_ACTUAL_CACHE_ENABLED && realtimeSynchronization.verifiedRevision !== undefined) {
+      if (await getActualRevision(client) !== realtimeSynchronization.verifiedRevision) {
+        realtimeSynchronization = await getVerifiedWorkerRealtime(workerDate,true);
+        workerData.actual = realtimeSynchronization.realtime.actual;
+        summary.postPendingActualSource = realtimeSynchronization.source;
+      }
+      await assertVerifiedActualCurrent(realtimeSynchronization,client);
+    }
     const closeoutMinuteOfDay = getBangkokMinuteOfDay(new Date());
     summary.dailyCloseout = await runGpsDailyCloseout(workerData, workerDate, closeoutMinuteOfDay);
     if (summary.dailyCloseout.written > 0 || summary.dailyCloseout.alreadyFinal > 0) {
@@ -4042,6 +4090,7 @@ async function runGpsBackgroundCycle() {
     for (const input of inputs) {
       if (gpsWorkerStopping) break;
       try {
+        await assertVerifiedActualCurrent(realtimeSynchronization,client);
         const parsedGpsTime = parseBangkokDateTime(input.gpsTime, 'gpsTime');
         const parsedInput = { ...input, gpsTime: parsedGpsTime, receivedAt: parseBangkokDateTime(input.receivedAt, 'receivedAt'), speedKmh: Number(input.speedKmh ?? input.speed) };
         const gpsAgeSeconds = Math.max(0, Math.floor((Date.now() - parsedGpsTime.getTime()) / 1000));
@@ -4087,6 +4136,7 @@ async function runGpsBackgroundCycle() {
         summary.failures.push({ gpsIdHash: hashAuditValue(input.gpsId), error: getErrorMessage(error) });
       }
     }
+    await assertVerifiedActualCurrent(realtimeSynchronization,client);
     const autoNoWorkBatch = await flushGpsNoWorkBatch(noWorkCollector, workerData);
     summary.autoNoWorkBatch = autoNoWorkBatch;
     if (autoNoWorkBatch.written > 0 || autoNoWorkBatch.alreadyFinal > 0) {
@@ -4098,6 +4148,11 @@ async function runGpsBackgroundCycle() {
         if (!GPS_PUSH_WORKER_ENABLED) workerData.gps = Array.isArray(refreshedRealtime.realtime.gps) ? refreshedRealtime.realtime.gps : workerData.gps;
       }
     }
+    if (GPS_WORKER_ACTUAL_CACHE_ENABLED && realtimeSynchronization.verifiedRevision !== undefined && await getActualRevision(client) !== realtimeSynchronization.verifiedRevision) {
+      realtimeSynchronization = await getVerifiedWorkerRealtime(workerDate,true);
+      workerData.actual = realtimeSynchronization.realtime.actual;
+    }
+    await assertVerifiedActualCurrent(realtimeSynchronization,client);
     summary.blockedEntryRecovery = await recoverGpsBlockedEntries(workerData, workerDate);
     const postEvaluationPendingRetry = await processDuePendingGpsStamps();
     summary.postEvaluationPendingRetry = postEvaluationPendingRetry;
@@ -5254,6 +5309,9 @@ async function requestAppsScriptPost(action, payload = {}, timeoutMilliseconds =
   let mutationLock = null;
   try {
     mutationLock = await acquireAppsScriptMutationLock(action);
+    // Invalidate before sending any mutation, including uncertain/failed writes.
+    await mutationLock.client.incr(GPS_WORKER_ACTUAL_REVISION_KEY);
+    await mutationLock.client.del(GPS_WORKER_ACTUAL_KEY);
     if (GPS_WORKER_PLAN_CACHE_ENABLED && GPS_WORKER_PLAN_MUTATIONS.has(action)) await mutationLock.client.incr(GPS_WORKER_PLAN_REVISION_KEY);
     await waitForAppsScriptGetQueueToDrain();
     await wait(APPS_SCRIPT_POST_SETTLE_MS);
@@ -5884,6 +5942,8 @@ app.get(['/health', '/api/health'], (req, res) => {
       gpsPushReadEnabled: GPS_PUSH_READ_ENABLED,
       gpsPushWorkerEnabled: GPS_PUSH_WORKER_ENABLED,
       gpsPushWorkerRequiresFreshMainSnapshot: true,
+      gpsWorkerVerifiedActualCacheEnabled: GPS_WORKER_ACTUAL_CACHE_ENABLED,
+      gpsWorkerVerifiedActualMaxAgeSeconds: GPS_WORKER_ACTUAL_MAX_AGE_MS / 1000,
       gpsWorkerVerifiedPlanCacheEnabled: GPS_WORKER_PLAN_CACHE_ENABLED,
       gpsWorkerVerifiedPlanMaxAgeSeconds: GPS_WORKER_VERIFIED_PLAN_MAX_AGE_MS / 1000,
       autoStampEnabled: GPS_AUTO_STAMP_ETA_ENABLED,
