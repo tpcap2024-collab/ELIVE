@@ -6,7 +6,7 @@ import { createClient } from 'redis';
 
 const app = express();
 const PORT = Number(process.env.PORT || 10000);
-const API_VERSION = '92';
+const API_VERSION = '93';
 
 const RAW_APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL || '';
 const APPS_SCRIPT_URL = String(RAW_APPS_SCRIPT_URL)
@@ -350,6 +350,29 @@ app.use(
 const GPS_PUSH_ENABLED = process.env.GPS_PUSH_ENABLED === 'true';
 const GPS_PUSH_SECRET = String(process.env.GPS_PUSH_SHARED_SECRET || '').trim();
 const GPS_PUSH_KEY = 'elive:gps:latest';
+// Explicit cutover switches. Default off; ingestion remains independent.
+const GPS_PUSH_READ_ENABLED = GPS_PUSH_ENABLED && process.env.GPS_PUSH_READ_ENABLED === 'true';
+const GPS_PUSH_WORKER_ENABLED = GPS_PUSH_READ_ENABLED && process.env.GPS_PUSH_WORKER_ENABLED === 'true';
+async function readPushedGpsRows(now = Date.now()) {
+  const raw = await requireRedisClient().get(GPS_PUSH_KEY);
+  if (!raw) return null;
+  const snapshot = JSON.parse(raw);
+  if (!Number.isFinite(snapshot.batchMs) || snapshot.batchMs > now + 30000 || now - snapshot.batchMs > 300000) return null;
+  if (!snapshot.entries || typeof snapshot.entries !== 'object') return null;
+  const rows = Object.values(snapshot.entries).filter(item => Array.isArray(item?.row) && item.row.length === 10 && Number.isFinite(item.receivedMs) && item.receivedMs <= now + 30000 && now - item.receivedMs <= 300000 && Number.isFinite(item.gpsMs) && item.gpsMs <= now + 30000).map(item => item.row);
+  if (!rows.length) return null;
+  // Stable header aliases understood by existing worker and dashboard parsers.
+  return { rows: [['GPS ID','Truck Name','Latitude','Longitude','Speed','Heading','Station','GPS Time','GPS Status','Received At'], ...rows], batchMs: snapshot.batchMs };
+}
+async function overlayPushedGps(result, required = false) {
+  let pushed;
+  try { pushed = await readPushedGpsRows(); } catch (error) { if (required) throw error; }
+  if (!pushed) {
+    if (required) throw new Error('GPS_PUSH_FRESH_SNAPSHOT_UNAVAILABLE');
+    return { ...result, gpsSource: 'legacy-fallback' };
+  }
+  return { ...result, realtime: { ...result.realtime, gps: pushed.rows }, gpsSource: 'redis-gps-push', gpsBatchAt: new Date(pushed.batchMs).toISOString() };
+}
 async function authorizeGpsPush(req, res, next) {
   res.setHeader('Cache-Control', 'no-store');
   if (!GPS_PUSH_ENABLED || GPS_PUSH_SECRET.length < 32) return res.status(503).json({success:false,error:'GPS push disabled or not configured'});
@@ -3905,10 +3928,12 @@ async function runGpsBackgroundCycle() {
       await writeGpsWorkerStatus(status);
       return status;
     }
-    const realtimeSynchronization = await synchronizeGpsWorkerRealtime();
+    let realtimeSynchronization = await synchronizeGpsWorkerRealtime();
     if (!realtimeSynchronization.synchronized || realtimeSynchronization.fallbackUsed || realtimeSynchronization.source !== 'google-apps-script-synchronizer') {
       throw new Error('GPS_FRESH_RESPONSE_UNAVAILABLE');
     }
+    if (GPS_PUSH_WORKER_ENABLED && operation.mode === 'ACTIVE') realtimeSynchronization = await overlayPushedGps(realtimeSynchronization, true);
+    summary.gpsSource = realtimeSynchronization.gpsSource || 'legacy';
     const workerDate = getBangkokDateText(new Date());
     const dailyPlanResult = await getGpsWorkerDailyPlan(workerDate, true);
     const realtime = realtimeSynchronization.realtime;
@@ -4009,7 +4034,7 @@ async function runGpsBackgroundCycle() {
       summary.postNoWorkRealtimeSynchronized = refreshedRealtime.synchronized;
       if (refreshedRealtime.synchronized && refreshedRealtime.realtime) {
         workerData.actual = Array.isArray(refreshedRealtime.realtime.actual) ? refreshedRealtime.realtime.actual : workerData.actual;
-        workerData.gps = Array.isArray(refreshedRealtime.realtime.gps) ? refreshedRealtime.realtime.gps : workerData.gps;
+        if (!GPS_PUSH_WORKER_ENABLED) workerData.gps = Array.isArray(refreshedRealtime.realtime.gps) ? refreshedRealtime.realtime.gps : workerData.gps;
       }
     }
     summary.blockedEntryRecovery = await recoverGpsBlockedEntries(workerData, workerDate);
@@ -5791,6 +5816,9 @@ app.get(['/health', '/api/health'], (req, res) => {
     },
     gpsDockMonitoring: {
       enabled: true,
+      gpsPushReadEnabled: GPS_PUSH_READ_ENABLED,
+      gpsPushWorkerEnabled: GPS_PUSH_WORKER_ENABLED,
+      gpsPushWorkerRequiresFreshMainSnapshot: true,
       autoStampEnabled: GPS_AUTO_STAMP_ETA_ENABLED,
       autoStampEtaEnabled: GPS_AUTO_STAMP_ETA_ENABLED,
       autoStampEtdEnabled: GPS_AUTO_STAMP_ETD_ENABLED,
@@ -6199,6 +6227,7 @@ app.get('/api/trucks', requireAuthentication, requirePermission('VIEW_DASHBOARD'
       ? validateDateText(requestedDate, 'date')
       : getBangkokDateText(new Date());
     const dailyPlanResult = await getGpsWorkerDailyPlan(dateText);
+    if (GPS_PUSH_READ_ENABLED) realtimeResult = await overlayPushedGps(realtimeResult);
     const snapshot = realtimeResult.realtime;
     const responseData = {
       status: 'success',
@@ -6215,6 +6244,8 @@ app.get('/api/trucks', requireAuthentication, requirePermission('VIEW_DASHBOARD'
         planSource: dailyPlanResult.source,
         requestedPlanDate: requestedDate || null,
         effectivePlanDate: dateText,
+        gpsSource: realtimeResult.gpsSource || 'legacy',
+        gpsBatchAt: realtimeResult.gpsBatchAt || null,
         cacheAgeSeconds: Math.max(0, Math.round(realtimeResult.fallbackAgeMs / 1000)),
         realtimeFallbackUsed: realtimeResult.fallbackUsed,
         sharedRealtimeSnapshot: true,
