@@ -879,19 +879,6 @@ export default function App() {
     }
     return latest;
   }, [gpsLocations]);
-  const dashboardPendingByPlate = useMemo(() => {
-    const active = new Set<string>();
-    const pending = new Map<string, Truck>();
-    for (const truck of inboundTrucks) {
-      const plate = normalizeLicensePlate(truck.licensePlate);
-      if (!plate || hasNoWorkAction(truck) || truck.stampEtd || ['COMPLETED', 'TRUCK_OUT'].includes(truck.status)) continue;
-      if (truck.stampEta || truck.actualEta || truck.dockInTime || ['DOCK_IN', 'UNLOADING', 'UNLOADING_AT_TPCAP'].includes(truck.status)) { active.add(plate); continue; }
-      const old = pending.get(plate);
-      if (!old || getPlanEtaSortValue(truck.planEta) < getPlanEtaSortValue(old.planEta)) pending.set(plate, truck);
-    }
-    for (const plate of active) pending.delete(plate);
-    return pending;
-  }, [inboundTrucks]);
   const latestGpsTimeByPlate = useMemo(() => {
     const latest = new Map<string, Date>();
     for (const location of gpsLocations) {
@@ -1625,7 +1612,7 @@ export default function App() {
                                   {getTruckStatusLabel(truck)}
                                 </span>
                               ) : (
-                                dashboardPendingByPlate.get(normalizeLicensePlate(truck.licensePlate))?.id === truck.id && isWaitingToUnload(truck, dashboardGpsByPlate.get(normalizeLicensePlate(truck.licensePlate))) ? (
+                                isWaitingToUnload(truck, dashboardGpsByPlate.get(normalizeLicensePlate(truck.licensePlate))) ? (
                                   <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-amber-300 bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-800"><Clock className="h-3.5 w-3.5" />Waiting to Unload</span>
                                 ) : <StatusBadge status={truck.status} />
                               )}
