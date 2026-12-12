@@ -14,6 +14,8 @@ import { StatusBadge } from './StatusBadge';
 
 interface WarehouseStampProps {
   trucks: Truck[];
+  isGpsLost: (truck: Truck) => boolean;
+  isManualStampTrip: (truck: Truck) => boolean;
   onUpdateTruck: (
     id: string,
     updates: Partial<Truck>
@@ -99,6 +101,8 @@ function getCurrentTimeString(): string {
 
 export function WarehouseStamp({
   trucks,
+  isGpsLost,
+  isManualStampTrip,
   onUpdateTruck,
 }: WarehouseStampProps) {
   const [
@@ -180,10 +184,11 @@ export function WarehouseStamp({
       console.error('Unable to change Stamp ETA/ETD fullscreen mode:', error);
     }
   };
-  const activeTrucks = useMemo(() => {
+  const activeTrucks = (() => {
     return inboundTrucks.filter(truck => {
       const isNoWork = hasNoWorkAction(truck);
-      if (isNoWork && !showCompleted) return false;
+      if (isNoWork) return false;
+      if (!isGpsLost(truck) && !isManualStampTrip(truck)) return false;
       const hasBothStamps =
         Boolean(truck.stampEta) &&
         Boolean(truck.stampEtd);
@@ -212,12 +217,7 @@ export function WarehouseStamp({
       if (timeDifference !== 0) return timeDifference;
       return String(first.route || '').localeCompare(String(second.route || ''), 'en');
     });
-  }, [
-    inboundTrucks,
-    showCompleted,
-    selectedPlatforms,
-    routeSearch,
-]);
+  })();
 
   const updateSaveState = (
     truckId: string,
@@ -435,7 +435,7 @@ export function WarehouseStamp({
                   </td>
 
                   <td className="p-4">
-                    <StatusBadge status={truck.status} />
+                    <StatusBadge status={isGpsLost(truck) ? 'GPS_LOST' : truck.status} />
                   </td>
 
                   <td className="p-4">
@@ -504,11 +504,11 @@ export function WarehouseStamp({
                   <CheckCircle2 className="mx-auto mb-3 h-10 w-10 text-slate-300" />
 
                   <p className="text-base font-medium">
-                    No pending actions
+                    No GPS Lost Trucks
                   </p>
 
                   <p className="text-xs">
-                    All active trucks have been processed
+                    No matching manual stamp routes
                   </p>
                 </td>
               </tr>
