@@ -1578,7 +1578,7 @@ export default function App() {
                     <table className="w-full text-left text-sm">
                       <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                         <tr>
-                          {['Route', 'สังกัด', 'ทะเบียนรถ', 'จุดลงงาน', 'Plan ETA', 'Actual ETA', 'Actual ETD', 'PERFORMANCE', 'TRUCK STATUS', 'พิกัด GPS', 'สถานี', 'Action'].map((heading) => (
+                          {['Route', 'สังกัด', 'ทะเบียนรถ', 'จุดลงงาน', 'Plan ETA', 'Actual ETA', 'Actual ETD', 'PERFORMANCE', 'TRUCK STATUS', 'สถานี', 'พิกัด GPS', 'Action'].map((heading) => (
                             <th key={heading} className="whitespace-nowrap px-3 py-2">{heading}</th>
                           ))}
                         </tr>
@@ -1630,13 +1630,13 @@ export default function App() {
                                 ) : <StatusBadge status={truck.status} />
                               )}
                             </td>
+                            <td className="max-w-[220px] px-3 py-1.5 text-xs text-slate-700"><span className="block truncate" title={dashboardGpsByPlate.get(normalizeLicensePlate(truck.licensePlate))?.locationName || '-'}>{dashboardGpsByPlate.get(normalizeLicensePlate(truck.licensePlate))?.locationName || '-'}</span></td>
                             <td className="px-3 py-1.5 text-center">
                               <button type="button" onClick={() => handleOpenGps(truck.id)} className="inline-flex h-9 w-9 items-center justify-center rounded-lg border-2 border-red-800 bg-red-700 text-white shadow-sm transition hover:bg-red-800 active:scale-95">
                                 <MapPin className="h-5 w-5" />
                               </button>
                             </td>
-
-                              <td className="max-w-[220px] px-3 py-1.5 text-xs text-slate-700"><span className="block truncate" title={dashboardGpsByPlate.get(normalizeLicensePlate(truck.licensePlate))?.locationName || '-'}>{dashboardGpsByPlate.get(normalizeLicensePlate(truck.licensePlate))?.locationName || '-'}</span></td>                            <td className="px-3 py-1.5 text-center">
+                            <td className="px-3 py-1.5 text-center">
                               {canSubmitAction ? (
                                 <button
                                   type="button"
