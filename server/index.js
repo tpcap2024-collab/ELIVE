@@ -6,7 +6,7 @@ import { createClient } from 'redis';
 
 const app = express();
 const PORT = Number(process.env.PORT || 10000);
-const API_VERSION = '94';
+const API_VERSION = '95';
 
 const RAW_APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL || '';
 const APPS_SCRIPT_URL = String(RAW_APPS_SCRIPT_URL)
@@ -6103,6 +6103,57 @@ app.get(['/health', '/api/health'], (req, res) => {
     },
     timestamp: new Date().toISOString(),
   });
+});
+
+// V95 read-only GPS comparison. Never refreshes Apps Script or modifies Redis.
+function compareGpsSnapshots(plan, legacy, pushed, date, now) {
+  const c = getPlanColumnIndexes(plan);
+  const project = findPlanColumnIndex(plan[0], ['Project'], 8);
+  const planned = new Set(plan.slice(1).filter(r => Array.isArray(r) && parseSheetDateText(r[c.date]) === date && cleanText(r[project]).toUpperCase() === 'INBOUND' && cleanText(r[c.remark]).toUpperCase() !== 'CANCEL').map(r => normalizeLicensePlate(r[c.plate])).filter(Boolean));
+  const headers = legacy[0].map(normalizeGpsHeader);
+  const plateIndex = findGpsHeaderIndex(headers, ['ทะเบียนรถ','License Plate','Truck Name','Plate']);
+  const timeIndex = findGpsHeaderIndex(headers, ['เวลา GPS','GPS Time','GPS Datetime']);
+  if (plateIndex < 0 || timeIndex < 0) throw new Error('LEGACY_HEADER_UNMAPPED');
+  const parse = value => { try { return parseBangkokDateTime(value, 'gpsTime').getTime(); } catch { return null; } };
+  const old = new Map(), fresh = new Map();
+  let legacyInvalidTimeRows = 0, legacyDuplicateRows = 0, pushInvalidTimeRows = 0;
+  for (const row of legacy.slice(1)) {
+    if (!Array.isArray(row)) continue;
+    const plate = normalizeLicensePlate(row[plateIndex]); if (!plate) continue;
+    const time = parse(row[timeIndex]); if (time === null) legacyInvalidTimeRows++;
+    if (old.has(plate)) legacyDuplicateRows++;
+    if (!old.has(plate) || (time !== null && (old.get(plate) === null || time > old.get(plate)))) old.set(plate,time);
+  }
+  for (const entry of Object.values(pushed.entries)) {
+    if (!Array.isArray(entry?.row) || entry.row.length !== 10) continue;
+    const plate = normalizeLicensePlate(entry.row[1]); if (!plate) continue;
+    const time = parse(entry.row[7]); if (time === null) pushInvalidTimeRows++;
+    if (!fresh.has(plate) || (time !== null && (fresh.get(plate).time === null || time > fresh.get(plate).time))) fresh.set(plate,{time,received:entry.receivedMs});
+  }
+  const eligible = entry => Number.isFinite(entry.received) && entry.received <= now+30000 && now-entry.received <= 86400000 && entry.time !== null && entry.time <= now+30000;
+  const classify = plate => {
+    if (!fresh.has(plate)) return 'missingInPush';
+    const item = fresh.get(plate);
+    if (!eligible(item)) return 'pushDisplayIneligible';
+    if (!old.has(plate)) return 'pushOnly';
+    const previous = old.get(plate);
+    if (previous === null || item.time === null) return 'invalidTime';
+    return previous > item.time ? 'legacyNewer' : previous < item.time ? 'pushNewer' : 'equalTime';
+  };
+  const summarize = plates => { const counts = {missingInPush:0,pushDisplayIneligible:0,pushOnly:0,invalidTime:0,legacyNewer:0,pushNewer:0,equalTime:0}; for (const plate of plates) counts[classify(plate)]++; return counts; };
+  const union = new Set([...old.keys(),...fresh.keys()]);
+  return { plannedPlates:planned.size, legacyGpsCount:old.size, pushGpsCount:fresh.size, matchedPlates:[...old.keys()].filter(p=>fresh.has(p)).length, legacyDuplicateRows, legacyInvalidTimeRows,pushInvalidTimeRows, allPlates:summarize(union), planned:summarize(planned), missingPlannedPlates:[...planned].filter(p=>!fresh.has(p)), plannedMissingInBoth:[...planned].filter(p=>!fresh.has(p)&&!old.has(p)), plannedLegacyNewer:[...planned].filter(p=>classify(p)==='legacyNewer'), plannedPushDisplayIneligible:[...planned].filter(p=>classify(p)==='pushDisplayIneligible') };
+}
+app.get('/api/gps/snapshot-comparison', requireAuthentication, requirePermission('MANAGE_SYSTEM'), async (req,res) => {
+  res.setHeader('Cache-Control','no-store');
+  try {
+    const now = Date.now(), date = getBangkokDateText(new Date(now)), client = requireRedisClient();
+    const [planRaw,oldRaw,pushRaw] = await Promise.all([client.get(getGpsDailyPlanCacheKey(date)),client.get(GPS_REALTIME_CACHE_KEY),client.get(GPS_PUSH_KEY)]);
+    if (!planRaw || !oldRaw || !pushRaw) return res.status(503).json({success:false,error:'SNAPSHOT_UNAVAILABLE',available:{plan:!!planRaw,legacy:!!oldRaw,push:!!pushRaw}});
+    const plan=JSON.parse(planRaw), old=JSON.parse(oldRaw), push=JSON.parse(pushRaw);
+    if (!Array.isArray(plan)||!Array.isArray(plan[0])||!Array.isArray(old.gps)||!Array.isArray(old.gps[0])||!push.entries||typeof push.entries!=='object'||Array.isArray(push.entries)) throw new Error('INVALID_SNAPSHOT');
+    return res.json({success:true,version:API_VERSION,date,readOnly:true, legacyCachedAt:old.cachedAt||null,pushBatchAt:Number.isFinite(push.batchMs)?new Date(push.batchMs).toISOString():null,pushBatchFresh:Number.isFinite(push.batchMs)&&push.batchMs<=now+30000&&now-push.batchMs<=300000, ...compareGpsSnapshots(plan,old.gps,push,date,now)});
+  } catch {return res.status(503).json({success:false,error:'GPS_COMPARISON_UNAVAILABLE'});}
 });
 
 app.get('/api/gps/worker-status', requireAuthentication, requirePermission('MANAGE_SYSTEM'), async (req, res) => {
