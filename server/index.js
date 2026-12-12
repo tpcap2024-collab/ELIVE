@@ -6,7 +6,7 @@ import { createClient } from 'redis';
 
 const app = express();
 const PORT = Number(process.env.PORT || 10000);
-const API_VERSION = '96';
+const API_VERSION = '97';
 
 const RAW_APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL || '';
 const APPS_SCRIPT_URL = String(RAW_APPS_SCRIPT_URL)
@@ -1141,6 +1141,34 @@ async function writeVehicleCycleState(licensePlate, state) {
 }
 function getGpsDailyPlanCacheKey(dateText) {
   return `${GPS_DAILY_PLAN_CACHE_PREFIX}${dateText}`;
+}
+// V97 phase 1: bounded, independently verified worker plan cache.
+// Fresh Actual synchronization remains mandatory; never use display fallback for stamping.
+const GPS_WORKER_PLAN_CACHE_ENABLED = process.env.GPS_WORKER_PLAN_CACHE_ENABLED === 'true';
+const GPS_WORKER_VERIFIED_PLAN_KEY = 'elive:gps-worker:verified-plan:v97:';
+const GPS_WORKER_PLAN_REVISION_KEY = 'elive:gps-worker:plan-revision:v97';
+const GPS_WORKER_VERIFIED_PLAN_MAX_AGE_MS = 120000;
+const GPS_WORKER_PLAN_MUTATIONS = new Set(['createPlanPeriod','createDailyPlansBatch','createExtraPlan','updatePlan','deletePlansBatch','deletePlan','cancelPlan','restorePlan','deleteExpiredDailyPlans','confirmWorkDetail']);
+async function getVerifiedWorkerPlan(date, allowCache) {
+  if (!GPS_WORKER_PLAN_CACHE_ENABLED || !allowCache) return getGpsWorkerDailyPlan(date, true);
+  const client = requireRedisClient();
+  const key = GPS_WORKER_VERIFIED_PLAN_KEY + date;
+  const revision = String(await client.get(GPS_WORKER_PLAN_REVISION_KEY) || '0');
+  if (await client.exists(APPS_SCRIPT_MUTATION_LOCK_KEY)) throw new Error('GPS_WORKER_PLAN_MUTATION_BUSY');
+  const raw = await client.get(key);
+  let cached = null;
+  try { cached = raw ? JSON.parse(raw) : null; } catch { /* refresh */ }
+  const age = Date.now() - Number(cached?.verifiedAtMs);
+  if (cached?.date === date && cached.revision === revision && Number.isFinite(age) && age >= 0 && age <= GPS_WORKER_VERIFIED_PLAN_MAX_AGE_MS && Array.isArray(cached.plan) && Array.isArray(cached.plan[0]) && await client.exists(getGpsDailyPlanCacheKey(date))) {
+    if (await client.exists(APPS_SCRIPT_MUTATION_LOCK_KEY) || String(await client.get(GPS_WORKER_PLAN_REVISION_KEY) || '0') !== revision) throw new Error('GPS_WORKER_PLAN_CHANGED');
+    return { plan: cached.plan, source: 'redis-worker-verified-plan', verifiedAtMs: cached.verifiedAtMs };
+  }
+  const started = Date.now();
+  const fresh = await getGpsWorkerDailyPlan(date, true);
+  if (!Array.isArray(fresh.plan) || !Array.isArray(fresh.plan[0])) throw new Error('GPS_WORKER_PLAN_INVALID');
+  if (await client.exists(APPS_SCRIPT_MUTATION_LOCK_KEY) || String(await client.get(GPS_WORKER_PLAN_REVISION_KEY) || '0') !== revision) throw new Error('GPS_WORKER_PLAN_CHANGED');
+  await client.set(key, JSON.stringify({date, revision, verifiedAtMs: started, plan: fresh.plan}), {EX: 120});
+  return fresh;
 }
 async function getGpsWorkerDailyPlan(dateText, forceRefresh = false) {
   const client = requireRedisClient();
@@ -3960,7 +3988,7 @@ async function runGpsBackgroundCycle() {
     if (GPS_PUSH_WORKER_ENABLED && operation.mode === 'ACTIVE') realtimeSynchronization = await overlayPushedGps(realtimeSynchronization, true);
     summary.gpsSource = realtimeSynchronization.gpsSource || 'legacy';
     const workerDate = getBangkokDateText(new Date());
-    const dailyPlanResult = await getGpsWorkerDailyPlan(workerDate, true);
+    const dailyPlanResult = await getVerifiedWorkerPlan(workerDate, operation.mode === 'ACTIVE');
     const realtime = realtimeSynchronization.realtime;
     const workerData = {
       plan: dailyPlanResult.plan,
@@ -5218,6 +5246,7 @@ async function requestAppsScriptPost(action, payload = {}, timeoutMilliseconds =
   let mutationLock = null;
   try {
     mutationLock = await acquireAppsScriptMutationLock(action);
+    if (GPS_WORKER_PLAN_CACHE_ENABLED && GPS_WORKER_PLAN_MUTATIONS.has(action)) await mutationLock.client.incr(GPS_WORKER_PLAN_REVISION_KEY);
     await waitForAppsScriptGetQueueToDrain();
     await wait(APPS_SCRIPT_POST_SETTLE_MS);
     console.log(JSON.stringify({
@@ -5258,6 +5287,9 @@ async function requestAppsScriptPost(action, payload = {}, timeoutMilliseconds =
   } finally {
     if (mutationLock) {
       await wait(APPS_SCRIPT_POST_SETTLE_MS).catch(() => {});
+      if (GPS_WORKER_PLAN_CACHE_ENABLED && GPS_WORKER_PLAN_MUTATIONS.has(action)) {
+        await mutationLock.client.incr(GPS_WORKER_PLAN_REVISION_KEY).catch(error => console.error('Worker plan revision invalidation failed:', getErrorMessage(error)));
+      }
       await releaseAppsScriptMutationLock(mutationLock).catch(error => {
         console.error('Unable to release Apps Script POST lock:', getErrorMessage(error));
       });
@@ -5844,6 +5876,8 @@ app.get(['/health', '/api/health'], (req, res) => {
       gpsPushReadEnabled: GPS_PUSH_READ_ENABLED,
       gpsPushWorkerEnabled: GPS_PUSH_WORKER_ENABLED,
       gpsPushWorkerRequiresFreshMainSnapshot: true,
+      gpsWorkerVerifiedPlanCacheEnabled: GPS_WORKER_PLAN_CACHE_ENABLED,
+      gpsWorkerVerifiedPlanMaxAgeSeconds: GPS_WORKER_VERIFIED_PLAN_MAX_AGE_MS / 1000,
       autoStampEnabled: GPS_AUTO_STAMP_ETA_ENABLED,
       autoStampEtaEnabled: GPS_AUTO_STAMP_ETA_ENABLED,
       autoStampEtdEnabled: GPS_AUTO_STAMP_ETD_ENABLED,
