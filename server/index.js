@@ -6,7 +6,7 @@ import { createClient } from 'redis';
 
 const app = express();
 const PORT = Number(process.env.PORT || 10000);
-const API_VERSION = '99';
+const API_VERSION = '100';
 
 const RAW_APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL || '';
 const APPS_SCRIPT_URL = String(RAW_APPS_SCRIPT_URL)
@@ -3988,9 +3988,16 @@ async function runGpsBackgroundCycle() {
     };
   }
   gpsWorkerCycleRunning = true;
-  const client = requireRedisClient();
+  let client;
   const lockToken = randomUUID();
-  const lockAcquired = await client.set(GPS_WORKER_LOCK_KEY, lockToken, { NX: true, EX: GPS_WORKER_LOCK_SECONDS });
+  let lockAcquired;
+  try {
+    client = requireRedisClient();
+    lockAcquired = await client.set(GPS_WORKER_LOCK_KEY, lockToken, { NX: true, EX: GPS_WORKER_LOCK_SECONDS });
+  } catch (error) {
+    gpsWorkerCycleRunning = false;
+    throw error;
+  }
   if (!lockAcquired) {
     gpsWorkerCycleRunning = false;
     return { skipped: true, reason: 'LEADER_LOCK_NOT_ACQUIRED' };
@@ -4307,8 +4314,13 @@ async function runDailyPlanRetentionCycle() {
 function scheduleNextDailyPlanRetentionCheck(delayMs = DAILY_PLAN_RETENTION_CHECK_INTERVAL_MS) {
   if (dailyPlanRetentionStopping || !DAILY_PLAN_RETENTION_ENABLED) return;
   dailyPlanRetentionTimer = setTimeout(async () => {
-    await runDailyPlanRetentionCycle();
-    scheduleNextDailyPlanRetentionCheck();
+    try {
+      await runDailyPlanRetentionCycle();
+    } catch (error) {
+      console.error(JSON.stringify({logType:'ELIVE_AUTO_DELETE_RETENTION',event:'CYCLE_START_FAILED',error:getErrorMessage(error)}));
+    } finally {
+      scheduleNextDailyPlanRetentionCheck();
+    }
   }, delayMs);
   dailyPlanRetentionTimer.unref?.();
 }
@@ -4335,8 +4347,13 @@ function getNextGpsWorkerDelay(date = new Date()) {
 function scheduleNextGpsWorkerCycle(delayMs) {
   if (gpsWorkerStopping || !GPS_BACKGROUND_WORKER_ENABLED) return;
   gpsWorkerTimer = setTimeout(async () => {
-    await runGpsBackgroundCycle();
-    scheduleNextGpsWorkerCycle(getNextGpsWorkerDelay());
+    try {
+      await runGpsBackgroundCycle();
+    } catch (error) {
+      console.error(JSON.stringify({logType:'ELIVE_GPS_WORKER',event:'CYCLE_START_FAILED',error:getErrorMessage(error),autoStampSuppressed:true}));
+    } finally {
+      scheduleNextGpsWorkerCycle(getNextGpsWorkerDelay());
+    }
   }, delayMs);
   gpsWorkerTimer.unref?.();
 }
@@ -6258,6 +6275,26 @@ app.get('/api/gps/snapshot-comparison', requireAuthentication, requirePermission
   } catch {return res.status(503).json({success:false,error:'GPS_COMPARISON_UNAVAILABLE'});}
 });
 
+app.get('/api/gps/redis-diagnostics', requireAuthentication, requirePermission('MANAGE_SYSTEM'), async (req,res) => {
+  res.setHeader('Cache-Control','no-store');
+  try {
+    const client = requireRedisClient();
+    const date = getBangkokDateText(new Date());
+    const keys = {plan:getGpsDailyPlanCacheKey(date),verifiedPlan:GPS_WORKER_VERIFIED_PLAN_KEY+date,realtime:GPS_REALTIME_CACHE_KEY,push:GPS_PUSH_KEY,verifiedActual:GPS_WORKER_ACTUAL_KEY};
+    const snapshots = {};
+    for (const [name,key] of Object.entries(keys)) {
+      const value = await client.sendCommand(['STRLEN',key]);
+      const ttl = await client.ttl(key);
+      snapshots[name] = {serializedBytes:Number(value),ttlSeconds:ttl,available:ttl!==-2};
+    }
+    let memory = null;
+    try {
+      const info = await client.sendCommand(['INFO','memory']);
+      memory = Object.fromEntries(String(info).split(/\r?\n/).filter(line=>/^(used_memory|used_memory_peak|maxmemory|maxmemory_policy):/.test(line)).map(line=>line.split(':')));
+    } catch { /* managed service may restrict INFO */ }
+    return res.json({success:true,version:API_VERSION,readOnly:true,date,snapshots,memory});
+  } catch (error) { return res.status(503).json({success:false,error:'REDIS_DIAGNOSTICS_UNAVAILABLE'}); }
+});
 app.get('/api/gps/worker-status', requireAuthentication, requirePermission('MANAGE_SYSTEM'), async (req, res) => {
   try {
     const raw = await requireRedisClient().get(GPS_WORKER_STATUS_KEY);
