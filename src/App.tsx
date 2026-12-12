@@ -281,6 +281,34 @@ function isWaitingToUnload(truck: Truck, location: GpsLocation | undefined, now 
   return Number.isFinite(age) && age >= 0 && age <= 300000 && String(truck.planDate || '').slice(0, 10) === getBangkokDateFromDate(new Date(now)) && isInsideTpcapSite(location.latitude, location.longitude);
 }
 
+// Only the earliest unfinished group for each vehicle and plan date may display Waiting.
+function getActiveWaitingGroupIds(trucks: Truck[]): Set<string> {
+  const vehicles = new Map<string, Map<string, Truck[]>>();
+  for (const truck of trucks) {
+    const plate = normalizeLicensePlate(truck.licensePlate);
+    const date = String(truck.planDate || '').trim().slice(0, 10);
+    if (!plate || !date) continue;
+    const groupCode = String((truck as Truck & { groupCode?: string }).groupCode || '').trim().toUpperCase();
+    const vehicleKey = JSON.stringify([plate, date]);
+    const groupKey = groupCode ? JSON.stringify(['group', groupCode]) : JSON.stringify(['trip', truck.id]);
+    let groups = vehicles.get(vehicleKey);
+    if (!groups) { groups = new Map(); vehicles.set(vehicleKey, groups); }
+    const rows = groups.get(groupKey) || [];
+    rows.push(truck);
+    groups.set(groupKey, rows);
+  }
+  const finished = (truck: Truck) => hasNoWorkAction(truck) ||
+    ['COMPLETED', 'TRUCK_OUT'].includes(truck.status) || Boolean(truck.stampEtd && truck.stampEtd !== '-');
+  const firstEta = (rows: Truck[]) => rows.reduce((min, row) => Math.min(min, getPlanEtaSortValue(row.planEta)), Number.MAX_SAFE_INTEGER);
+  const active = new Set<string>();
+  for (const groups of vehicles.values()) {
+    const next = [...groups.entries()]
+      .filter(([, rows]) => rows.some(row => !finished(row)))
+      .sort((a, b) => firstEta(a[1]) - firstEta(b[1]) || a[0].localeCompare(b[0]))[0];
+    if (next) for (const row of next[1]) if (!finished(row)) active.add(row.id);
+  }
+  return active;
+}
 export default function App() {
   const [trucks, setTrucks] = useState<Truck[]>(mockTrucks);
   const [gpsLocations, setGpsLocations] = useState<GpsLocation[]>([]);
@@ -847,6 +875,7 @@ export default function App() {
     [filteredTrucks]
   );
 
+  const activeWaitingGroupIds = useMemo(() => getActiveWaitingGroupIds(inboundTrucks), [inboundTrucks]);
   const actionCenterTrucks = useMemo(
     () => filteredTrucks.filter(shouldSendToActionCenter),
     [filteredTrucks]
@@ -1629,7 +1658,7 @@ export default function App() {
                                   {getTruckStatusLabel(truck)}
                                 </span>
                               ) : (
-                                isWaitingToUnload(truck, dashboardGpsByPlate.get(normalizeLicensePlate(truck.licensePlate))) ? (
+                                activeWaitingGroupIds.has(truck.id) && isWaitingToUnload(truck, dashboardGpsByPlate.get(normalizeLicensePlate(truck.licensePlate))) ? (
                                   <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-amber-300 bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-800"><Clock className="h-3.5 w-3.5" />Waiting to Unload</span>
                                 ) : <StatusBadge status={truck.status} />
                               )}
