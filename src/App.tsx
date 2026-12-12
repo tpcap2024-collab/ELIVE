@@ -247,6 +247,39 @@ function getBangkokDateFromDate(value: Date): string {
     day: '2-digit',
   }).format(value);
 }
+const TPCAP_SITE_POLYGON: [number, number][] = [
+  [13.628373770556774, 101.01488672623992],
+  [13.624058460200862, 101.01077277012493],
+  [13.62156363013412, 101.01457300431943],
+  [13.625365805109753, 101.01794805367612],
+];
+function isInsideTpcapSite(latitude: number, longitude: number): boolean {
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return false;
+  let inside = false;
+  for (let i = 0, j = TPCAP_SITE_POLYGON.length - 1; i < TPCAP_SITE_POLYGON.length; j = i++) {
+    const [ay, ax] = TPCAP_SITE_POLYGON[j];
+    const [by, bx] = TPCAP_SITE_POLYGON[i];
+    const cross = (longitude - ax) * (by - ay) - (latitude - ay) * (bx - ax);
+    if (Math.abs(cross) <= 1e-12 &&
+        longitude >= Math.min(ax, bx) - 1e-10 && longitude <= Math.max(ax, bx) + 1e-10 &&
+        latitude >= Math.min(ay, by) - 1e-10 && latitude <= Math.max(ay, by) + 1e-10) return true;
+    if ((ay > latitude) !== (by > latitude) &&
+        longitude < (bx - ax) * (latitude - ay) / (by - ay) + ax) inside = !inside;
+  }
+  return inside;
+}
+
+function dashboardGpsTime(location: GpsLocation): number {
+  const raw = String(location.gpsTime || '').trim().replace(' ', 'T');
+  return raw ? Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/i.test(raw) ? raw : `${raw}+07:00`) : NaN;
+}
+function isWaitingToUnload(truck: Truck, location: GpsLocation | undefined, now = Date.now()): boolean {
+  if (!location || hasNoWorkAction(truck) || hasGpsLostAction(truck)) return false;
+  if (!['TRAVELING', 'WAITING_AREA'].includes(truck.status)) return false;
+  if (truck.stampEta || truck.actualEta || truck.stampEtd || truck.dockInTime) return false;
+  const age = now - dashboardGpsTime(location);
+  return Number.isFinite(age) && age >= 0 && age <= 300000 && String(truck.planDate || '').slice(0, 10) === getBangkokDateFromDate(new Date(now)) && isInsideTpcapSite(location.latitude, location.longitude);
+}
 const GPS_LOST_DISPLAY_GRACE_MINUTES = 30;
 
 export default function App() {
@@ -835,6 +868,30 @@ export default function App() {
     });
   }, [inboundTrucks, gpsLocations]);
 
+  const dashboardGpsByPlate = useMemo(() => {
+    const latest = new Map<string, GpsLocation>();
+    for (const location of gpsLocations) {
+      const plate = normalizeLicensePlate(location.licensePlate);
+      if (!plate) continue;
+      const old = latest.get(plate);
+      const time = dashboardGpsTime(location);
+      if (!old || (Number.isFinite(time) && (!Number.isFinite(dashboardGpsTime(old)) || time >= dashboardGpsTime(old)))) latest.set(plate, location);
+    }
+    return latest;
+  }, [gpsLocations]);
+  const dashboardPendingByPlate = useMemo(() => {
+    const active = new Set<string>();
+    const pending = new Map<string, Truck>();
+    for (const truck of inboundTrucks) {
+      const plate = normalizeLicensePlate(truck.licensePlate);
+      if (!plate || hasNoWorkAction(truck) || truck.stampEtd || ['COMPLETED', 'TRUCK_OUT'].includes(truck.status)) continue;
+      if (truck.stampEta || truck.actualEta || truck.dockInTime || ['DOCK_IN', 'UNLOADING', 'UNLOADING_AT_TPCAP'].includes(truck.status)) { active.add(plate); continue; }
+      const old = pending.get(plate);
+      if (!old || getPlanEtaSortValue(truck.planEta) < getPlanEtaSortValue(old.planEta)) pending.set(plate, truck);
+    }
+    for (const plate of active) pending.delete(plate);
+    return pending;
+  }, [inboundTrucks]);
   const latestGpsTimeByPlate = useMemo(() => {
     const latest = new Map<string, Date>();
     for (const location of gpsLocations) {
@@ -1521,7 +1578,7 @@ export default function App() {
                     <table className="w-full text-left text-sm">
                       <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                         <tr>
-                          {['Route', 'สังกัด', 'ทะเบียนรถ', 'จุดลงงาน', 'รายละเอียดงาน', 'Plan ETA', 'Actual ETA', 'Actual ETD', 'PERFORMANCE', 'TRUCK STATUS', 'GPS พิกัด', 'Action'].map((heading) => (
+                          {['Route', 'สังกัด', 'ทะเบียนรถ', 'จุดลงงาน', 'Plan ETA', 'Actual ETA', 'Actual ETD', 'PERFORMANCE', 'TRUCK STATUS', 'พิกัด GPS', 'สถานี', 'Action'].map((heading) => (
                             <th key={heading} className="whitespace-nowrap px-3 py-2">{heading}</th>
                           ))}
                         </tr>
@@ -1535,21 +1592,7 @@ export default function App() {
                             <td className="whitespace-nowrap px-3 py-1.5 font-medium text-slate-700">{truck.supplierName || '-'}</td>
                             <td className="whitespace-nowrap px-3 py-1.5 font-bold text-slate-800">{truck.licensePlate}</td>
                             <td className="whitespace-nowrap px-3 py-1.5 font-medium text-slate-700">{truck.dropPoint}</td>
-                            <td className="px-3 py-1.5 text-center">
-                              {canSubmitAction && truck.workDetail && !truck.workDetailConfirmed ? (
-                                <button
-                                  type="button"
-                                  onClick={() => setWorkDetailTruck(truck)}
-                                  title="เปิดรายละเอียดงาน"
-                                  aria-label={`เปิดรายละเอียดงาน ${truck.route}`}
-                                  className="inline-flex h-9 w-9 animate-pulse items-center justify-center rounded-lg border-2 border-amber-600 bg-yellow-300 text-amber-950 shadow-sm transition hover:bg-yellow-400 active:scale-95"
-                                >
-                                  <AlertTriangle className="h-5 w-5" />
-                                </button>
-                              ) : (
-                                <span className="text-slate-300">-</span>
-                              )}
-                            </td>
+
                             <td className="whitespace-nowrap px-3 py-1.5 font-mono text-slate-600">{truck.planEta || '-'}</td>
                             <td className="whitespace-nowrap px-3 py-1.5 font-mono">
                               <span className={truck.performanceStatus === 'DELAY' ? 'font-bold text-red-600' : 'text-slate-800'}>
@@ -1582,7 +1625,9 @@ export default function App() {
                                   {getTruckStatusLabel(truck)}
                                 </span>
                               ) : (
-                                <StatusBadge status={truck.status} />
+                                dashboardPendingByPlate.get(normalizeLicensePlate(truck.licensePlate))?.id === truck.id && isWaitingToUnload(truck, dashboardGpsByPlate.get(normalizeLicensePlate(truck.licensePlate))) ? (
+                                  <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-amber-300 bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-800"><Clock className="h-3.5 w-3.5" />Waiting to Unload</span>
+                                ) : <StatusBadge status={truck.status} />
                               )}
                             </td>
                             <td className="px-3 py-1.5 text-center">
@@ -1590,7 +1635,8 @@ export default function App() {
                                 <MapPin className="h-5 w-5" />
                               </button>
                             </td>
-                            <td className="px-3 py-1.5 text-center">
+
+                              <td className="max-w-[220px] px-3 py-1.5 text-xs text-slate-700"><span className="block truncate" title={dashboardGpsByPlate.get(normalizeLicensePlate(truck.licensePlate))?.locationName || '-'}>{dashboardGpsByPlate.get(normalizeLicensePlate(truck.licensePlate))?.locationName || '-'}</span></td>                            <td className="px-3 py-1.5 text-center">
                               {canSubmitAction ? (
                                 <button
                                   type="button"
