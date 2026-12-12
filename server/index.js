@@ -6,7 +6,7 @@ import { createClient } from 'redis';
 
 const app = express();
 const PORT = Number(process.env.PORT || 10000);
-const API_VERSION = '91';
+const API_VERSION = '92';
 
 const RAW_APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL || '';
 const APPS_SCRIPT_URL = String(RAW_APPS_SCRIPT_URL)
@@ -345,6 +345,72 @@ app.use(
     credentials: true,
   })
 );
+
+// V92 shadow ingestion: independent from the main Apps Script queue.
+const GPS_PUSH_ENABLED = process.env.GPS_PUSH_ENABLED === 'true';
+const GPS_PUSH_SECRET = String(process.env.GPS_PUSH_SHARED_SECRET || '').trim();
+const GPS_PUSH_KEY = 'elive:gps:latest';
+async function authorizeGpsPush(req, res, next) {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!GPS_PUSH_ENABLED || GPS_PUSH_SECRET.length < 32) return res.status(503).json({success:false,error:'GPS push disabled or not configured'});
+  if (req.headers.origin || req.url.includes('?')) return res.status(403).json({success:false,error:'Server requests only'});
+  const timestamp = String(req.headers['x-gps-timestamp'] || '');
+  const nonce = String(req.headers['x-gps-nonce'] || '');
+  const signature = String(req.headers['x-gps-signature'] || '');
+  if (!/^\d{13}$/.test(timestamp) || Math.abs(Date.now()-Number(timestamp)) > 300000 || !/^[a-f0-9]{32,64}$/i.test(nonce) || !/^[a-f0-9]{64}$/i.test(signature)) return res.status(401).json({success:false,error:'Invalid authentication'});
+  const bytes = req.method === 'POST' ? req.body : Buffer.alloc(0);
+  if (!Buffer.isBuffer(bytes)) return res.status(400).json({success:false,error:'JSON body required'});
+  const hash = createHash('sha256').update(bytes).digest('hex');
+  const expected = createHmac('sha256',GPS_PUSH_SECRET).update([req.method,req.path,timestamp,nonce,hash].join('\n')).digest();
+  if (!timingSafeEqual(expected,Buffer.from(signature,'hex'))) return res.status(401).json({success:false,error:'Invalid authentication'});
+  try {
+    const accepted = await requireRedisClient().set('elive:gps:push-nonce:'+nonce.toLowerCase(),'1',{NX:true,EX:601});
+    if (!accepted) return res.status(409).json({success:false,error:'Replay rejected'});
+    return next();
+  } catch { return res.status(503).json({success:false,error:'GPS store unavailable'}); }
+}
+function validateGpsPushBatch(body, now = Date.now()) {
+  if (!body || !Array.isArray(body.rows) || body.rows.length < 2 || body.rows.length > 2001) throw new Error('Invalid rows');
+  const header = body.rows[0];
+  if (!Array.isArray(header) || header.length !== 10 || header.some(v=>typeof v!=='string')) throw new Error('Invalid header');
+  const batchMs = parseBangkokDateTime(body.fetchedAt,'fetchedAt').getTime();
+  if (batchMs > now + 30000 || now-batchMs > 300000) throw new Error('Invalid batch time');
+  const rows = new Map();
+  for (const row of body.rows.slice(1)) {
+    if (!Array.isArray(row) || row.length !== 10 || row.some(v=>!['string','number'].includes(typeof v)||String(v).length>512)) throw new Error('Invalid GPS row');
+    const plate = normalizeLicensePlate(row[1]);
+    const lat=Number(row[2]),lng=Number(row[3]),speed=Number(row[4]);
+    const gpsMs=parseBangkokDateTime(row[7],'gpsTime').getTime();
+    const receivedMs=parseBangkokDateTime(row[9],'receivedAt').getTime();
+    if (!plate || !cleanText(row[0]) || [row[2],row[3],row[4]].some(v=>!cleanText(v)) || !Number.isFinite(lat)||Math.abs(lat)>90||!Number.isFinite(lng)||Math.abs(lng)>180||!Number.isFinite(speed)||speed<0||speed>300||gpsMs>now+30000||receivedMs>now+30000) throw new Error('Invalid GPS values');
+    const old=rows.get(plate); if (!old || gpsMs>old.gpsMs || (gpsMs===old.gpsMs&&receivedMs>old.receivedMs)) rows.set(plate,{row,gpsMs,receivedMs});
+  }
+  return {header,entries:Object.fromEntries(rows),batchMs};
+}
+// Register before the browser mutation-origin middleware; only these exact routes use machine HMAC.
+app.get('/api/gps/planned-plates', authorizeGpsPush, async (req,res)=>{
+  try {
+    const date=getBangkokDateText(new Date());
+    const raw=await requireRedisClient().get(getGpsDailyPlanCacheKey(date));
+    if (!raw) return res.status(503).json({success:false,error:'Plan cache unavailable'});
+    const plan=JSON.parse(raw); if (!Array.isArray(plan)||!Array.isArray(plan[0])) throw new Error('Invalid plan cache');
+    const c=getPlanColumnIndexes(plan); const project=findPlanColumnIndex(plan[0],['Project'],8);
+    const plates=[...new Set(plan.slice(1).filter(r=>Array.isArray(r)&&parseSheetDateText(r[c.date])===date&&cleanText(r[project]).toUpperCase()==='INBOUND'&&cleanText(r[c.remark]).toUpperCase()!=='CANCEL').map(r=>normalizeLicensePlate(r[c.plate])).filter(Boolean))];
+    return res.json({success:true,date,plates,source:'redis-only'});
+  } catch {return res.status(503).json({success:false,error:'Plan cache unavailable'});}
+});
+app.post('/api/gps/ingest',express.raw({type:'application/json',limit:'2mb'}),authorizeGpsPush,async(req,res)=>{
+  let batch; try {batch=validateGpsPushBatch(JSON.parse(req.body.toString('utf8')));} catch {return res.status(400).json({success:false,error:'Invalid GPS payload'});}
+  try {
+    // Atomic per-plate monotonic merge. Old batches cannot erase a newer position.
+    const count=await requireRedisClient().eval(`local raw=redis.call('GET',KEYS[1]); local incoming=cjson.decode(ARGV[1]); local current={entries={},batchMs=0}; if raw then current=cjson.decode(raw) end; local n=0; for k,v in pairs(incoming.entries) do local old=current.entries[k]; if not old or v.gpsMs>old.gpsMs or (v.gpsMs==old.gpsMs and v.receivedMs>old.receivedMs) then current.entries[k]=v; n=n+1 end end; for k,v in pairs(current.entries) do if v.receivedMs<tonumber(ARGV[2])-86400000 then current.entries[k]=nil end end; if incoming.batchMs>=current.batchMs then current.header=incoming.header; current.batchMs=incoming.batchMs end; redis.call('SET',KEYS[1],cjson.encode(current),'EX',86400); return n`,{keys:[GPS_PUSH_KEY],arguments:[JSON.stringify(batch),String(Date.now())]});
+    console.log(JSON.stringify({logType:'ELIVE_GPS_PUSH_SHADOW',event:'GPS_INGEST_ACCEPTED',updatedRows:Number(count),batchMs:batch.batchMs}));
+    return res.json({success:true,mode:'shadow',updatedRows:Number(count)});
+  } catch {return res.status(503).json({success:false,error:'GPS store unavailable'});}
+});
+app.get('/api/gps/push-status',requireAuthentication,requirePermission('MANAGE_SYSTEM'),async(req,res)=>{
+  try {const raw=await requireRedisClient().get(GPS_PUSH_KEY);const snapshot=raw?JSON.parse(raw):null;res.setHeader('Cache-Control','no-store');return res.json({success:true,enabled:GPS_PUSH_ENABLED,mode:'shadow',rowCount:Object.keys(snapshot?.entries||{}).length,batchAt:snapshot?new Date(snapshot.batchMs).toISOString():null});}catch{return res.status(503).json({success:false,error:'GPS store unavailable'});}
+});
 
 app.use(express.json({ limit: '10mb' }));
 
