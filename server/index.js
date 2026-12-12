@@ -3,10 +3,11 @@ import cors from 'cors';
 import { createHash, pbkdf2 as pbkdf2Callback, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { createClient } from 'redis';
+import { gzip, gunzip } from 'node:zlib';
 
 const app = express();
 const PORT = Number(process.env.PORT || 10000);
-const API_VERSION = '100';
+const API_VERSION = '101';
 
 const RAW_APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL || '';
 const APPS_SCRIPT_URL = String(RAW_APPS_SCRIPT_URL)
@@ -1260,6 +1261,21 @@ async function assertVerifiedActualCurrent(result, client) {
   if (result.verifiedRevision === undefined) return;
   if (await client.exists(APPS_SCRIPT_MUTATION_LOCK_KEY) || await getActualRevision(client) !== result.verifiedRevision || Date.now()-result.verifiedAtMs > GPS_WORKER_ACTUAL_MAX_AGE_MS) throw new Error('GPS_ACTUAL_REVALIDATION_REQUIRED');
 }
+// V101: lossless compression of the display/shared realtime cache only.
+const GPS_REALTIME_COMPRESSION_ENABLED = process.env.GPS_REALTIME_COMPRESSION_ENABLED === 'true';
+const gzipRealtime = promisify(gzip);
+const gunzipRealtime = promisify(gunzip);
+async function encodeRealtimeSnapshot(snapshot) {
+  const json = JSON.stringify(snapshot);
+  if (!GPS_REALTIME_COMPRESSION_ENABLED) return json;
+  const compressed = 'gz1:' + (await gzipRealtime(Buffer.from(json,'utf8'))).toString('base64');
+  return Buffer.byteLength(compressed) < Buffer.byteLength(json) ? compressed : json;
+}
+async function decodeRealtimeSnapshot(raw) {
+  const text = String(raw);
+  const json = text.startsWith('gz1:') ? (await gunzipRealtime(Buffer.from(text.slice(4),'base64'),{maxOutputLength:64*1024*1024})).toString('utf8') : text;
+  return JSON.parse(json);
+}
 async function writeGpsWorkerRealtimeSnapshot(realtime) {
   const snapshot = {
     actual: Array.isArray(realtime?.actual) ? realtime.actual : [],
@@ -1269,7 +1285,7 @@ async function writeGpsWorkerRealtimeSnapshot(realtime) {
   };
   await requireRedisClient().set(
     GPS_REALTIME_CACHE_KEY,
-    JSON.stringify(snapshot),
+    await encodeRealtimeSnapshot(snapshot),
     { EX: GPS_REALTIME_CACHE_TTL_SECONDS }
   );
   return snapshot;
@@ -1279,7 +1295,7 @@ async function readGpsWorkerRealtimeSnapshot(maximumAgeMs = GPS_REALTIME_FALLBAC
   const raw = await client.get(GPS_REALTIME_CACHE_KEY);
   if (!raw) return null;
   try {
-    const snapshot = JSON.parse(raw);
+    const snapshot = await decodeRealtimeSnapshot(raw);
     const ageMs = Date.now() - Number(snapshot.cachedAtMs || 0);
     if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs > maximumAgeMs) return null;
     if (!Array.isArray(snapshot.actual) || !Array.isArray(snapshot.gps)) return null;
@@ -6269,7 +6285,7 @@ app.get('/api/gps/snapshot-comparison', requireAuthentication, requirePermission
     const now = Date.now(), date = getBangkokDateText(new Date(now)), client = requireRedisClient();
     const [planRaw,oldRaw,pushRaw] = await Promise.all([client.get(getGpsDailyPlanCacheKey(date)),client.get(GPS_REALTIME_CACHE_KEY),client.get(GPS_PUSH_KEY)]);
     if (!planRaw || !oldRaw || !pushRaw) return res.status(503).json({success:false,error:'SNAPSHOT_UNAVAILABLE',available:{plan:!!planRaw,legacy:!!oldRaw,push:!!pushRaw}});
-    const plan=JSON.parse(planRaw), old=JSON.parse(oldRaw), push=JSON.parse(pushRaw);
+    const plan=JSON.parse(planRaw), old=await decodeRealtimeSnapshot(oldRaw), push=JSON.parse(pushRaw);
     if (!Array.isArray(plan)||!Array.isArray(plan[0])||!Array.isArray(old.gps)||!Array.isArray(old.gps[0])||!push.entries||typeof push.entries!=='object'||Array.isArray(push.entries)) throw new Error('INVALID_SNAPSHOT');
     return res.json({success:true,version:API_VERSION,date,readOnly:true, legacyCachedAt:old.cachedAt||null,pushBatchAt:Number.isFinite(push.batchMs)?new Date(push.batchMs).toISOString():null,pushBatchFresh:Number.isFinite(push.batchMs)&&push.batchMs<=now+30000&&now-push.batchMs<=300000, ...compareGpsSnapshots(plan,old.gps,push,date,now)});
   } catch {return res.status(503).json({success:false,error:'GPS_COMPARISON_UNAVAILABLE'});}
@@ -6292,7 +6308,7 @@ app.get('/api/gps/redis-diagnostics', requireAuthentication, requirePermission('
       const info = await client.sendCommand(['INFO','memory']);
       memory = Object.fromEntries(String(info).split(/\r?\n/).filter(line=>/^(used_memory|used_memory_peak|maxmemory|maxmemory_policy):/.test(line)).map(line=>line.split(':')));
     } catch { /* managed service may restrict INFO */ }
-    return res.json({success:true,version:API_VERSION,readOnly:true,date,snapshots,memory});
+    return res.json({success:true,version:API_VERSION,readOnly:true,date,snapshots,memory,realtimeCompressionEnabled:GPS_REALTIME_COMPRESSION_ENABLED});
   } catch (error) { return res.status(503).json({success:false,error:'REDIS_DIAGNOSTICS_UNAVAILABLE'}); }
 });
 app.get('/api/gps/worker-status', requireAuthentication, requirePermission('MANAGE_SYSTEM'), async (req, res) => {
