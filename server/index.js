@@ -6,7 +6,7 @@ import { createClient } from 'redis';
 
 const app = express();
 const PORT = Number(process.env.PORT || 10000);
-const API_VERSION = '97';
+const API_VERSION = '98';
 
 const RAW_APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL || '';
 const APPS_SCRIPT_URL = String(RAW_APPS_SCRIPT_URL)
@@ -1264,7 +1264,7 @@ async function renewGpsRealtimeSynchronizerLock(client, lockValue) {
   )) === 1;
 }
 
-async function synchronizeGpsWorkerRealtime() {
+async function synchronizeGpsWorkerRealtime({ requireFresh = false } = {}) {
   const client = requireRedisClient();
   const deadline = Date.now() + GPS_REALTIME_SYNCHRONIZER_WAIT_MS;
   while (Date.now() < deadline) {
@@ -1279,6 +1279,11 @@ async function synchronizeGpsWorkerRealtime() {
       { NX: true, EX: GPS_REALTIME_SYNCHRONIZER_LOCK_SECONDS }
     );
     if (!acquired) {
+      // Worker must not consume display-only snapshots. Wait for ownership instead.
+      if (requireFresh) {
+        await wait(GPS_REALTIME_SYNCHRONIZER_POLL_MS);
+        continue;
+      }
       const sharedSnapshot = await readGpsWorkerRealtimeSnapshot(
         GPS_REALTIME_STALE_FALLBACK_MAX_AGE_MS
       );
@@ -1338,6 +1343,7 @@ async function synchronizeGpsWorkerRealtime() {
         synchronized: true,
       };
     } catch (error) {
+      if (requireFresh) throw error;
       const fallback = await readGpsWorkerRealtimeSnapshot(
         GPS_REALTIME_STALE_FALLBACK_MAX_AGE_MS
       );
@@ -1380,6 +1386,7 @@ async function synchronizeGpsWorkerRealtime() {
     }
   }
 
+  if (requireFresh) throw new Error('GPS_FRESH_SYNC_LOCK_WAIT_TIMEOUT');
   const fallback = await readGpsWorkerRealtimeSnapshot(
     GPS_REALTIME_STALE_FALLBACK_MAX_AGE_MS
   );
@@ -3981,7 +3988,7 @@ async function runGpsBackgroundCycle() {
       await writeGpsWorkerStatus(status);
       return status;
     }
-    let realtimeSynchronization = await synchronizeGpsWorkerRealtime();
+    let realtimeSynchronization = await synchronizeGpsWorkerRealtime({ requireFresh: true });
     if (!realtimeSynchronization.synchronized || realtimeSynchronization.fallbackUsed || realtimeSynchronization.source !== 'google-apps-script-synchronizer') {
       throw new Error('GPS_FRESH_RESPONSE_UNAVAILABLE');
     }
@@ -3989,6 +3996,7 @@ async function runGpsBackgroundCycle() {
     summary.gpsSource = realtimeSynchronization.gpsSource || 'legacy';
     const workerDate = getBangkokDateText(new Date());
     const dailyPlanResult = await getVerifiedWorkerPlan(workerDate, operation.mode === 'ACTIVE');
+    if (await client.exists(APPS_SCRIPT_MUTATION_LOCK_KEY)) throw new Error('APPS_SCRIPT_MUTATION_IN_PROGRESS');
     const realtime = realtimeSynchronization.realtime;
     const workerData = {
       plan: dailyPlanResult.plan,
@@ -4100,7 +4108,7 @@ async function runGpsBackgroundCycle() {
   } catch (error) {
     const status = { enabled: true, running: true, lastCycleStartedAt: new Date(startedAt).toISOString(), lastCycleCompletedAt: new Date().toISOString(), durationMs: Date.now() - startedAt, error: getErrorMessage(error), autoStampSuppressed: true, ...summary };
     await writeGpsWorkerStatus(status).catch(() => {});
-    console.error('GPS Background Worker cycle failed:', status);
+    console.error(JSON.stringify({ logType: 'ELIVE_GPS_WORKER', event: 'CYCLE_SUPPRESSED', ...status }));
     return status;
   } finally {
     await releaseGpsWorkerLock(client, lockToken).catch(error => console.error('Unable to release GPS Worker lock:', getErrorMessage(error)));
