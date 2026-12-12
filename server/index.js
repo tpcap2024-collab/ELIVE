@@ -6,7 +6,7 @@ import { createClient } from 'redis';
 
 const app = express();
 const PORT = Number(process.env.PORT || 10000);
-const API_VERSION = '90';
+const API_VERSION = '91';
 
 const RAW_APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL || '';
 const APPS_SCRIPT_URL = String(RAW_APPS_SCRIPT_URL)
@@ -1571,12 +1571,30 @@ function findGeofenceTransitionEtaCandidate(trips, activeTrip, geofenceId, event
     ) || null;
   return candidate ? { candidate, blocker: activeTrip } : null;
 }
+// A blocked event may only be recovered within the same planned site visit.
+function sameGpsPlanGroup(trips, candidate, blocker) {
+  if (!candidate || !blocker) return false;
+  return buildGpsPlanGroups(trips).some(group =>
+    group.trips.some(t => t.codeRun === candidate.codeRun) &&
+    group.trips.some(t => t.codeRun === blocker.codeRun));
+}
+function gpsGroupEventAllowed(group, state, gpsTime) {
+  if (!group || !state || state.activeGroupId !== group.id ||
+      (state.closedGroupIds || []).includes(group.id)) return false;
+  const eventMs = Date.parse(gpsTime);
+  const entryMs = Date.parse(state.visitGpsEnteredAt || '');
+  const exitMs = Date.parse(state.lastVisitGpsExitAt || '');
+  return Number.isFinite(eventMs) && (!Number.isFinite(entryMs) || eventMs >= entryMs) &&
+    (!Number.isFinite(exitMs) || eventMs > exitMs);
+}
 function getGpsBlockedEntryKey(operationDate, licensePlate, geofenceId) {
   const identity = `${operationDate}|${normalizeLicensePlate(licensePlate)}|${cleanText(geofenceId).toUpperCase()}`;
   return `${GPS_BLOCKED_ENTRY_KEY_PREFIX}${createHash('sha256').update(identity).digest('hex')}`;
 }
 async function storeGpsBlockedEntry(input, geofence, candidate, blocker, blockedReason = 'PREVIOUS_SAME_GEOFENCE_TRIP_UNFINISHED') {
   const operationDate = getBangkokDateText(input.gpsTime);
+  // Callers provide candidates from one group only; reject unequal explicit codes defensively.
+  if (normalizeGroupCode(candidate.groupCode) !== normalizeGroupCode(blocker.groupCode)) return null;
   const key = getGpsBlockedEntryKey(operationDate, input.licensePlate, geofence.id);
   const existingRaw = await requireRedisClient().get(key);
   let existing = null;
@@ -1656,6 +1674,15 @@ async function recoverGpsBlockedEntries(data, operationDate) {
       if (!candidate || candidate.stampEta || candidate.stampEtd || candidate.noWorkAction) {
         await client.del(key);
         summary.alreadyFinal += 1;
+        continue;
+      }
+      const group = buildGpsPlanGroups(trips).find(g => g.trips.some(t => t.codeRun === candidate.codeRun));
+      const siteState = await readGpsSiteGroupState(record.licensePlate, operationDate);
+      if (!sameGpsPlanGroup(trips, candidate, blocker) || !gpsGroupEventAllowed(group, siteState, record.gpsTime) ||
+          (blocker?.stampEtd && (!Number.isFinite(blocker.stampEtdTimeMs) || Date.parse(record.gpsTime) < blocker.stampEtdTimeMs) && record.blockedReason !== 'ACTIVE_TRIP_LOCK_GEOFENCE_TRANSITION')) {
+        await client.del(key);
+        summary.expired += 1;
+        console.warn(JSON.stringify({logType:'ELIVE_GPS_BLOCKED_ENTRY',event:'GPS_BLOCKED_ENTRY_REJECTED_GROUP_CYCLE',candidateCodeRun:record.candidateCodeRun,blockerCodeRun:record.blockerCodeRun,gpsTime:record.gpsTime}));
         continue;
       }
       const blockerNoWorkConfirmed = Boolean(blocker?.noWorkAction || isNoWorkActualState(blocker?.actionStatus, blocker?.performanceStatus, blocker?.actionProblem));
@@ -1828,6 +1855,10 @@ async function resolveVehicleTrip(input, isInside, dataOverride = null, detected
   if (
     isInside &&
     detectedGeofenceId &&
+    !activeGroup &&
+    !siteGroupState?.activeGroupId &&
+    isPointInsidePolygon(input.latitude, input.longitude) &&
+    (!siteGroupState?.lastVisitGpsExitAt || input.gpsTime.getTime() > Date.parse(siteGroupState.lastVisitGpsExitAt)) &&
     !activeGroupMatchesDetectedGeofence &&
     !groupHasOpenEtaTrip(activeGroup)
   ) {
@@ -1871,9 +1902,7 @@ async function resolveVehicleTrip(input, isInside, dataOverride = null, detected
       }));
     }
   }
-  const selectableTrips = activeGroup
-    ? activeGroup.trips
-    : trips;
+  const selectableTrips = activeGroup ? activeGroup.trips : [];
   let selected = selectTripForVehicle(selectableTrips, nowMinutes, previousCycle, detectedGeofenceId);
   const completedTrips = trips.filter(trip => trip.completed).sort(compareTripsByPlanTime);
   const latestCompletedTrip = completedTrips.length
@@ -1972,7 +2001,7 @@ async function resolveVehicleTrip(input, isInside, dataOverride = null, detected
     updatedAt: new Date().toISOString(),
   };
   await writeVehicleCycleState(input.licensePlate, state);
-  return { state, activeTrip, trips, nowMinutes };
+  return { state, activeTrip, trips, nowMinutes, activeGroupTrips: activeGroup?.trips || [] };
 }
 function getGpsDwellKey(codeRun, geofenceId = null) {
   const normalizedCodeRun = normalizeCodeRun(codeRun);
@@ -2683,8 +2712,8 @@ async function processPendingGpsStamp(pendingId) {
       if (!currentTrip || currentTrip.stampEta || currentTrip.stampEtd || currentTrip.noWorkAction) {
         return await closePendingStamp(record, 'SUPERSEDED', { lastError: currentTrip?.stampEta ? 'DATABASE_ETA_ALREADY_EXISTS' : 'DATABASE_TRIP_NOT_ELIGIBLE' });
       }
-      const currentBangkokMinutes = getBangkokMinuteOfDay(new Date());
-      const etaValidationTime = new Date().toISOString();
+      const currentBangkokMinutes = getBangkokMinuteOfDay(parseBangkokDateTime(record.gpsTime, 'gpsTime'));
+      const etaValidationTime = record.gpsTime;
       const etaEventWindow = getEtaWindowDecision(
         currentTrip.planDate,
         currentTrip.planEta,
@@ -2734,53 +2763,8 @@ async function processPendingGpsStamp(pendingId) {
       let pendingBelongsToActiveGroup =
         activeGroupCodeRuns.includes(currentTrip.codeRun) &&
         eligibleActiveGroupCodeRuns.includes(currentTrip.codeRun);
-      if (!pendingBelongsToActiveGroup) {
-        const currentGroups = buildGpsPlanGroups(currentTrips);
-        const matchingGroup = currentGroups.find(group =>
-          group.trips.some(item => item.codeRun === currentTrip.codeRun) &&
-          groupHasEligibleTripForGeofence(group, pendingGeofenceId, currentBangkokMinutes)
-        ) || null;
-        if (matchingGroup) {
-          const previousActiveGroupId = siteGroupState?.activeGroupId || null;
-          siteGroupState = await writeGpsSiteGroupState(record.licensePlate, pendingDate, {
-            ...(siteGroupState || {}),
-            operationDate: pendingDate,
-            licensePlate: record.licensePlate,
-            normalizedLicensePlate: normalizeLicensePlate(record.licensePlate),
-            activeGroupId: matchingGroup.id,
-            activeGroupStartMinutes: matchingGroup.startMinutes,
-            activeGroupEndMinutes: matchingGroup.endMinutes,
-            activeGroupCode: matchingGroup.groupCode || null,
-            activeGroupGroupingMode: matchingGroup.groupingMode || null,
-            activeGroupCodeRuns: matchingGroup.trips.map(item => item.codeRun),
-            closedGroupIds: Array.isArray(siteGroupState?.closedGroupIds)
-              ? siteGroupState.closedGroupIds.filter(id => id !== matchingGroup.id)
-              : [],
-            isInsideSite: true,
-            detectedGeofenceId: pendingGeofenceId,
-            outsideStartedAt: null,
-            exitedSiteAt: null,
-            status: 'ACTIVE_GROUP_RECOVERED_DURING_PENDING_ETA',
-          });
-          activeGroupCodeRuns = siteGroupState.activeGroupCodeRuns;
-          eligibleActiveGroupCodeRuns = eligibleTrips
-            .filter(item => activeGroupCodeRuns.includes(item.codeRun))
-            .map(item => item.codeRun);
-          pendingBelongsToActiveGroup =
-            activeGroupCodeRuns.includes(currentTrip.codeRun) &&
-            eligibleActiveGroupCodeRuns.includes(currentTrip.codeRun);
-          console.log(JSON.stringify({
-            logType: 'ELIVE_GPS_STAMP',
-            event: 'PENDING_ETA_ACTIVE_GROUP_RECOVERED',
-            pendingId,
-            codeRun: record.codeRun,
-            detectedGeofenceId: pendingGeofenceId,
-            previousActiveGroupId,
-            activeGroupId: matchingGroup.id,
-            activeGroupCode: matchingGroup.groupCode || null,
-          }));
-        }
-      }
+      const pendingGroup = buildGpsPlanGroups(currentTrips).find(group => group.trips.some(item => item.codeRun === currentTrip.codeRun));
+      pendingBelongsToActiveGroup = pendingBelongsToActiveGroup && gpsGroupEventAllowed(pendingGroup, siteGroupState, record.gpsTime);
       if (!pendingBelongsToActiveGroup) {
         console.warn(JSON.stringify({
           logType: 'ELIVE_GPS_STAMP',
@@ -3012,6 +2996,8 @@ async function reconcileSkippedRDockAfterLsp(input, data, noWorkCollector = null
     closedGroupIds,
     isInsideSite,
     enteredSiteAt: previousState?.enteredSiteAt || null,
+    visitGpsEnteredAt: previousState?.visitGpsEnteredAt || null,
+    lastVisitGpsExitAt: previousState?.lastVisitGpsExitAt || null,
     outsideStartedAt: previousState?.outsideStartedAt || null,
     exitedSiteAt: previousState?.exitedSiteAt || null,
     status: previousState?.status || 'WAITING_FOR_SITE_ENTRY',
@@ -3020,12 +3006,13 @@ async function reconcileSkippedRDockAfterLsp(input, data, noWorkCollector = null
 
   if(!isInsideSite&&!activeGroup){activeGroup=selectRecoverableOutsideSiteGroup(groups);if(activeGroup){state={...state,activeGroupId:activeGroup.id,activeGroupStartMinutes:activeGroup.startMinutes,activeGroupEndMinutes:activeGroup.endMinutes,activeGroupCodeRuns:activeGroup.trips.map(t=>t.codeRun),status:'RECOVERED_OUTSIDE_SITE_GROUP'};console.warn(JSON.stringify({logType:'ELIVE_GPS_SITE_GROUP',event:'TPCAP_SITE_GROUP_RECOVERED_FROM_ACTUAL_WHILE_OUTSIDE',licensePlate:input.licensePlate,operationDate,groupId:activeGroup.id,groupCode:activeGroup.groupCode||null,groupCodeRuns:activeGroup.trips.map(t=>t.codeRun)}));}}
   if (isInsideSite) {
+    if (!activeGroup && state.lastVisitGpsExitAt && input.gpsTime.getTime() <= Date.parse(state.lastVisitGpsExitAt)) return [];
     if (!activeGroup || closedGroupIds.includes(activeGroup.id)) {
       activeGroup = selectGpsSiteGroup(
         groups,
         detectedGeofenceId,
         closedGroupIds,
-        getBangkokMinuteOfDay(new Date())
+        getBangkokMinuteOfDay(input.gpsTime)
       );
     }
     state = {
@@ -3035,6 +3022,7 @@ async function reconcileSkippedRDockAfterLsp(input, data, noWorkCollector = null
       activeGroupEndMinutes: activeGroup?.endMinutes ?? null,
       activeGroupCodeRuns: activeGroup?.trips.map(trip => trip.codeRun) || [],
       enteredSiteAt: previousState?.enteredSiteAt || nowIso,
+      visitGpsEnteredAt: previousState?.activeGroupId ? (previousState.visitGpsEnteredAt || null) : input.gpsTime.toISOString(),
       outsideStartedAt: null,
       exitedSiteAt: null,
       status: activeGroup ? 'ACTIVE_INSIDE_SITE' : 'INSIDE_SITE_NO_OPEN_GROUP',
@@ -3071,7 +3059,7 @@ async function reconcileSkippedRDockAfterLsp(input, data, noWorkCollector = null
     trip => Boolean(trip.stampEta || trip.stampEtd)
   );
   const groupAllFinal = activeGroup.trips.every(
-    trip => Boolean(trip.stampEta || trip.stampEtd || trip.noWorkAction)
+    trip => Boolean(trip.stampEtd || trip.noWorkAction)
   );
 
   if (!groupHasStartedWork) {
@@ -3103,6 +3091,8 @@ async function reconcileSkippedRDockAfterLsp(input, data, noWorkCollector = null
       ...state,
       isInsideSite: false,
       status: 'GROUP_CLOSED',
+      lastVisitGpsExitAt: input.gpsTime.toISOString(),
+      visitGpsEnteredAt: null,
       exitedSiteAt: nowIso,
       outsideStartedAt,
       activeGroupId: null,
@@ -3490,16 +3480,16 @@ async function evaluateGpsDock(payload, dataOverride = null, noWorkCollector = n
 
   const gpsEventMinutes = getBangkokMinuteOfDay(input.gpsTime);
   const eligibleEtaTrips = selectGpsEtaArrivalGroup(
-    tripResolution.trips, activeTrip, detectedGeofenceId, gpsEventMinutes
+    tripResolution.activeGroupTrips, activeTrip, detectedGeofenceId, gpsEventMinutes
   );
   if (nearestIsInside && detectedGeofenceId && eligibleEtaTrips.length === 0) {
     const sameGeofenceBlocked = findBlockedEtaCandidate(
-      tripResolution.trips,
+      tripResolution.activeGroupTrips,
       detectedGeofenceId,
       gpsEventMinutes
     );
     const transitionBlocked = findGeofenceTransitionEtaCandidate(
-      tripResolution.trips,
+      tripResolution.activeGroupTrips,
       activeTrip,
       detectedGeofenceId,
       gpsEventMinutes
@@ -3923,7 +3913,7 @@ async function runGpsBackgroundCycle() {
         }
         const classified = await classifyGpsInput(parsedInput);
         if (classified.classification === 'DUPLICATE') summary.duplicateGpsCount += 1;
-        if (classified.classification === 'OUT_OF_ORDER') summary.outOfOrderGpsCount += 1;
+        if (classified.classification === 'OUT_OF_ORDER') { summary.outOfOrderGpsCount += 1; summary.skippedGpsCount += 1; continue; }
         if (gpsAgeSeconds > Math.floor(GPS_STALE_THRESHOLD_MS / 1000)) summary.staleGpsCount += 1;
         else summary.freshGpsCount += 1;
         const result = await evaluateGpsDock(input, workerData, noWorkCollector);
@@ -5743,7 +5733,7 @@ app.get(['/health', '/api/health'], (req, res) => {
       etdGpsFreshnessRequired: false,
       etdSameDayGpsRequired: true,
       etdDuplicateGpsAllowed: false,
-      etdOutOfOrderGpsAllowedWithinSameDay: true,
+      etdOutOfOrderGpsAllowedWithinSameDay: false,
       backgroundWorkerEnabled: GPS_BACKGROUND_WORKER_ENABLED,
       backgroundWorkerIntervalMs: GPS_BACKGROUND_WORKER_INTERVAL_MS,
       workerTruckSnapshotCacheSeconds: Math.floor(FRESH_CACHE_DURATION_MS / 1000),
@@ -5776,7 +5766,7 @@ app.get(['/health', '/api/health'], (req, res) => {
       gpsEventUsageLedgerTtlSeconds: GPS_EVENT_USAGE_TTL_SECONDS,
       gpsEventUsageIdentity: 'STAMP_TYPE_OPERATION_DATE_LICENSE_PLATE_GPS_ID_GPS_TIME_GEOFENCE',
       gpsEventFinalPreSendGuardEnabled: true,
-      outOfOrderGpsGuardEnabled: false,
+      outOfOrderGpsGuardEnabled: true,
       autoStampFreshThresholdSeconds: null,
       lastProcessedGpsTtlSeconds: GPS_LAST_PROCESSED_TTL_SECONDS,
       directGetTrucksForDashboardEnabled: false,
@@ -5794,10 +5784,10 @@ app.get(['/health', '/api/health'], (req, res) => {
       multipleTripsPerVehiclePerDay: true,
       tripSelectionPolicy: 'OPEN_ETA_GROUP_LOCK_THEN_MATCHING_GEOFENCE_WITHIN_EARLY_WINDOW',
       activeTripLockEnabled: true,
-      staleActiveGroupCanBeReplacedByMatchingGeofence: true,
+      staleActiveGroupCanBeReplacedByMatchingGeofence: false,
       openEtaGroupLockEnabled: true,
       futureGroupSelectionRespectsEarlyWindow: true,
-      pendingEtaCanRecoverMatchingActiveGroup: true,
+      pendingEtaCanRecoverMatchingActiveGroup: false,
       singleEtaCandidatePerVehicleCycle: false,
       lspSharedVisitMultipleEtaEnabled: true,
       lspSharedVisitEtaAndEtdEnabled: true,
