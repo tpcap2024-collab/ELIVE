@@ -6,7 +6,7 @@ import { createClient } from 'redis';
 
 const app = express();
 const PORT = Number(process.env.PORT || 10000);
-const API_VERSION = '95';
+const API_VERSION = '96';
 
 const RAW_APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL || '';
 const APPS_SCRIPT_URL = String(RAW_APPS_SCRIPT_URL)
@@ -362,7 +362,7 @@ async function readPushedGpsRows(now = Date.now(), displayOnly = false) {
   const rows = Object.values(snapshot.entries).filter(item => Array.isArray(item?.row) && item.row.length === 10 && Number.isFinite(item.receivedMs) && item.receivedMs <= now + 30000 && now - item.receivedMs <= (displayOnly ? 86400000 : 300000) && Number.isFinite(item.gpsMs) && item.gpsMs <= now + 30000).map(item => item.row);
   if (!rows.length) return null;
   // Stable header aliases understood by existing worker and dashboard parsers.
-  return { rows: [['GPS ID','Truck Name','Latitude','Longitude','Speed','Heading','Station','GPS Time','GPS Status','Received At'], ...rows], batchMs: snapshot.batchMs };
+  return { rows: [['GPS ID','ทะเบียนรถ','Latitude','Longitude','ความเร็ว','ทิศทาง','ชื่อสถานี','เวลา GPS','สถานะ','เวลาที่ระบบดึงข้อมูล'], ...rows], batchMs: snapshot.batchMs };
 }
 async function overlayPushedGps(result, required = false) {
   let pushed;
@@ -376,7 +376,7 @@ async function overlayPushedGps(result, required = false) {
     // Keep original GPS timestamps; never promote a cached location to a fresh event.
     const legacy = Array.isArray(result.realtime?.gps) ? result.realtime.gps : [];
     const headers = (legacy[0] || []).map(normalizeGpsHeader);
-    const aliases = [['GPS ID','GPSID','\u0e23\u0e2b\u0e31\u0e2a GPS'],['License Plate','Truck Name','Plate','\u0e17\u0e30\u0e40\u0e1a\u0e35\u0e22\u0e19\u0e23\u0e16'],['Latitude','Lat','\u0e25\u0e30\u0e15\u0e34\u0e08\u0e39\u0e14'],['Longitude','Lng','Lon','\u0e25\u0e2d\u0e07\u0e08\u0e34\u0e08\u0e39\u0e14'],['Speed','\u0e04\u0e27\u0e32\u0e21\u0e40\u0e23\u0e47\u0e27'],['Heading','Direction','\u0e17\u0e34\u0e28\u0e17\u0e32\u0e07'],['Station','Location','\u0e2a\u0e16\u0e32\u0e19\u0e35'],['GPS Time','GPS Datetime','\u0e40\u0e27\u0e25\u0e32 GPS'],['GPS Status','Status','\u0e2a\u0e16\u0e32\u0e19\u0e30'],['Received At','Fetched At','Update Time','\u0e40\u0e27\u0e25\u0e32\u0e17\u0e35\u0e48\u0e23\u0e30\u0e1a\u0e1a\u0e14\u0e36\u0e07\u0e02\u0e49\u0e2d\u0e21\u0e39\u0e25','\u0e40\u0e27\u0e25\u0e32\u0e23\u0e31\u0e1a\u0e02\u0e49\u0e2d\u0e21\u0e39\u0e25']];
+    const aliases = [['GPS ID','GPSID','\u0e23\u0e2b\u0e31\u0e2a GPS'],['License Plate','Truck Name','Plate','\u0e17\u0e30\u0e40\u0e1a\u0e35\u0e22\u0e19\u0e23\u0e16'],['Latitude','Lat','\u0e25\u0e30\u0e15\u0e34\u0e08\u0e39\u0e14'],['Longitude','Lng','Lon','\u0e25\u0e2d\u0e07\u0e08\u0e34\u0e08\u0e39\u0e14'],['Speed','\u0e04\u0e27\u0e32\u0e21\u0e40\u0e23\u0e47\u0e27'],['Heading','Direction','\u0e17\u0e34\u0e28\u0e17\u0e32\u0e07'],['ชื่อสถานี','ชื่อสถานที่','สถานที่','Station','Location','สถานี'],['GPS Time','GPS Datetime','\u0e40\u0e27\u0e25\u0e32 GPS'],['GPS Status','Status','\u0e2a\u0e16\u0e32\u0e19\u0e30'],['Received At','Fetched At','Update Time','\u0e40\u0e27\u0e25\u0e32\u0e17\u0e35\u0e48\u0e23\u0e30\u0e1a\u0e1a\u0e14\u0e36\u0e07\u0e02\u0e49\u0e2d\u0e21\u0e39\u0e25','\u0e40\u0e27\u0e25\u0e32\u0e23\u0e31\u0e1a\u0e02\u0e49\u0e2d\u0e21\u0e39\u0e25']];
     const indexes = aliases.map(names => names.map(normalizeGpsHeader).map(name => headers.indexOf(name)).find(index => index >= 0) ?? -1);
     // Keep all original rows and their schema if it cannot be mapped safely.
     if (legacy.length > 1 && [1,2,3,7,9].some(i => indexes[i] < 0)) return { ...result, gpsSource: 'legacy-fallback', gpsMergeReason: 'LEGACY_HEADER_UNMAPPED' };
