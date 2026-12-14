@@ -88,6 +88,12 @@ function timeMinutes(value: unknown): number | null {
   if (hour > 23 || minute > 59 || second > 59) return null;
   return hour * 60 + minute + second / 60;
 }
+function isSummaryReport(kind: Kind | null | undefined): boolean {
+  return kind === 'SUMMARY' || kind === 'EARLY' || kind === 'ONTIME' || kind === 'LATE';
+}
+function matchesActualOnly(row: ReportRow): boolean {
+  return isTimeEligible(row.truck) && timeMinutes(row.truck.stampEta || row.truck.actualEta) !== null;
+}
 function etaDifference(truck: Truck & { planRemark?: string }): number | null {
   if (!isTimeEligible(truck)) return null;
   const plan = timeMinutes(truck.planEta); const actual = timeMinutes(truck.stampEta || truck.actualEta);
@@ -372,6 +378,7 @@ export default function Report({ trucks, selectedDate = '' }: ReportProps) {
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
   const initial = /^\d{4}-\d{2}-\d{2}$/.test(selectedDate) ? selectedDate : today;
   const [selectedKind, setSelectedKind] = useState<Kind | null>(null);
+  const [actualOnly, setActualOnly] = useState(false);
   const [startDate, setStartDate] = useState(initial);
   const [endDate, setEndDate] = useState(initial);
   const [allDay, setAllDay] = useState(true);
@@ -493,8 +500,9 @@ export default function Report({ trucks, selectedDate = '' }: ReportProps) {
     } finally { if (token === generation.current) setLoading(false); }
   };
   const cancelLoading = () => { generation.current += 1; setLoading(false); setProgress('ยกเลิกการโหลดแล้ว'); };
-  const suppliers = useMemo(() => Array.from(new Set((result?.rows || []).map(row => text(row.truck.supplierName) || 'ไม่ระบุสังกัด'))).sort(), [result]);
-  const rows = useMemo(() => (result?.rows || []).filter(row => !supplier || (text(row.truck.supplierName) || 'ไม่ระบุสังกัด') === supplier), [result, supplier]);
+  const reportRows = useMemo(() => { const loaded = result?.rows || []; return actualOnly && isSummaryReport(result?.kind) ? loaded.filter(matchesActualOnly) : loaded; }, [result, actualOnly]);
+  const suppliers = useMemo(() => Array.from(new Set(reportRows.map(row => text(row.truck.supplierName) || 'ไม่ระบุสังกัด'))).sort(), [reportRows]);
+  const rows = useMemo(() => reportRows.filter(row => !supplier || (text(row.truck.supplierName) || 'ไม่ระบุสังกัด') === supplier), [reportRows, supplier]);
   const kind = result?.kind;
   const toleranceMinutes = result?.toleranceMinutes ?? DEFAULT_TOLERANCE_MINUTES;
   const measuredArrival = useMemo(() => rows.filter(row => arrivalClass(row.truck, toleranceMinutes)), [rows]);
@@ -708,7 +716,8 @@ export default function Report({ trucks, selectedDate = '' }: ReportProps) {
     if (!result || !kind) return;
     const output: unknown[][] = [['รายงาน', reportTitle], ['ช่วงวันและเวลา', `${result.start} ${result.startTime}`, `${result.end} ${result.endTime}`], ['Project', kind === 'DWELL' ? 'INBOUND' : !selectedProjects.length || selectedProjects.includes('ทั้งหมด') ? 'ทั้งหมด' : selectedProjects.join(' | ')], ['สังกัด', supplier || 'ทั้งหมด'], []];
     if (kind === 'SUMMARY') {
-      output.push(['สถานะ', 'จำนวนเที่ยว'], ['Early', summaryStatusCounts.EARLY], ['On Plan', summaryStatusCounts.ONTIME], ['Delay', summaryStatusCounts.LATE], ['No Drop / Cancel', summaryStatusCounts.EXCLUDED]);
+      output.push(['สถานะ', 'จำนวนเที่ยว'], ['Early', summaryStatusCounts.EARLY], ['On Plan', summaryStatusCounts.ONTIME], ['Delay', summaryStatusCounts.LATE]);
+      if (!actualOnly) output.push(['No Drop / Cancel', summaryStatusCounts.EXCLUDED]);
       output.push([], ['รายละเอียดเที่ยว'], ['วันที่', 'Project', 'Route', 'สังกัด', 'ทะเบียน', 'จุดลงงาน', 'Plan ETA', 'Actual ETA', 'Plan ETD', 'Actual ETD', 'สถานะ', 'Remark']);
       summaryDetailRows.forEach(({ row, status }) => output.push([row.date, row.truck.project, row.truck.route, row.truck.supplierName, row.truck.licensePlate, row.truck.dropPoint, row.truck.planEta, row.truck.stampEta || row.truck.actualEta, row.truck.planEtd, row.truck.stampEtd || (row.truck as Truck & { actualEtd?: unknown }).actualEtd, summaryStatusLabel(status), timeResultText(row.truck, status, toleranceMinutes)]));
     } else if (kind === 'DWELL' && result.dwellOptions) {
@@ -763,11 +772,12 @@ export default function Report({ trucks, selectedDate = '' }: ReportProps) {
     {!selectedKind ? <div className="mx-auto max-w-6xl">
       <h1 className="text-2xl font-black text-slate-900">รายงาน</h1>
       <p className="mt-2 text-sm text-slate-500">เลือกประเภทรายงานที่ต้องการ</p>
-      <div className="mt-6 grid gap-5 lg:grid-cols-2">{reportGroups.map(group => <section key={group.title} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"><h2 className="border-b border-slate-200 bg-slate-100 px-5 py-3 text-sm font-black text-slate-800">{group.title}</h2><div className="grid gap-2 p-4 sm:grid-cols-2">{group.reports.map(report => <button key={report.id} type="button" onClick={() => openReport(report.id)} className="rounded-lg border border-slate-200 bg-white px-4 py-4 text-left hover:border-blue-400 hover:bg-blue-50 focus:outline-none focus:ring-2 focus:ring-blue-500"><span className="block text-sm font-black text-slate-900">{report.title}</span></button>)}</div></section>)}</div>
+      <div className="mt-6 grid gap-5 lg:grid-cols-2">{reportGroups.map(group => <section key={group.title} className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"><h2 className="border-b border-slate-200 bg-slate-100 px-5 py-3 text-sm font-black text-slate-800">{group.title}</h2>{group.title === 'รายงานสรุป' && <div className="px-4 pt-3"><label className="flex items-center gap-2 text-sm font-bold text-slate-700"><input type="checkbox" checked={actualOnly} onChange={event => { setActualOnly(event.target.checked); setSupplier(''); }} className="h-4 w-4 accent-blue-600" />ไม่รวม NO DROP / CANCEL (เฉพาะเที่ยวที่มี Actual ETA)</label></div>}<div className="grid gap-2 p-4 sm:grid-cols-2">{group.reports.map(report => <button key={report.id} type="button" onClick={() => openReport(report.id)} className="rounded-lg border border-slate-200 bg-white px-4 py-4 text-left hover:border-blue-400 hover:bg-blue-50 focus:outline-none focus:ring-2 focus:ring-blue-500"><span className="block text-sm font-black text-slate-900">{report.title}</span></button>)}</div></section>)}</div>
     </div> : !result ? <div className="max-w-5xl">
       <button type="button" onClick={() => setSelectedKind(null)} className="rounded-lg border border-slate-300 bg-slate-200 px-5 py-2.5 text-base text-slate-900 hover:bg-slate-300 focus:outline-none focus:ring-2 focus:ring-slate-400" style={{ fontWeight: 900 }}>ย้อนกลับ</button>
       <h1 className="mt-4 text-xl font-black text-slate-900">{reportTitle}</h1>
       <form onSubmit={loadReport} className="mt-5 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"><fieldset disabled={loading} className="space-y-5">
+          {isSummaryReport(selectedKind) && <label className="flex items-center gap-2 text-sm font-bold text-slate-700"><input type="checkbox" checked={actualOnly} onChange={event => { setActualOnly(event.target.checked); setSupplier(''); }} className="h-4 w-4 accent-blue-600" />ไม่รวม NO DROP / CANCEL (เฉพาะเที่ยวที่มี Actual ETA)</label>}
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <label className="text-sm font-bold text-slate-700">วันที่เริ่มต้น<input type="date" required value={startDate} onChange={event => setStartDate(event.target.value)} className="mt-2 block w-full rounded-lg border border-slate-300 p-3" /></label>
           <label className="text-sm font-bold text-slate-700">เวลา<input type="time" required value={startTime} onChange={event => setStartTime(event.target.value)} className="mt-2 block w-full rounded-lg border border-slate-300 p-3" /></label>
@@ -807,7 +817,8 @@ export default function Report({ trucks, selectedDate = '' }: ReportProps) {
       <div className="flex flex-wrap items-start justify-between gap-4"><div><button type="button" onClick={() => setResult(null)} className="rounded-lg border border-slate-300 bg-slate-200 px-5 py-2.5 text-base text-slate-900 shadow-sm hover:bg-slate-300 focus:outline-none focus:ring-2 focus:ring-slate-400" style={{ fontWeight: 900 }}>ย้อนกลับ</button></div><div className="flex flex-wrap items-end gap-2"><div className="flex flex-wrap items-end gap-2"><label className="text-xs font-bold text-slate-700"><select aria-label="สังกัด" value={supplier} onChange={event => setSupplier(event.target.value)} className="mt-1 block rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900"><option value="">ทุกสังกัด</option>{suppliers.map(name => <option key={name} value={name}>{name}</option>)}</select></label></div><button type="button" onClick={() => kind === 'EARLY' ? earlyExport('csv') : kind === 'LATE' ? lateExport('csv') : kind === 'ONTIME' ? ontimeExport('csv') : exportCsv()} className="rounded-xl border border-teal-500 bg-gradient-to-r from-teal-600 to-cyan-600 px-6 py-3 text-sm font-black tracking-wide text-white shadow-lg shadow-teal-100 transition hover:from-teal-700 hover:to-cyan-700 hover:shadow-xl focus:outline-none focus:ring-4 focus:ring-cyan-200">Export CSV</button></div></div>
       
       
-      {kind !== 'DWELL' && kind !== 'SUMMARY' && kind !== 'EARLY' && kind !== 'LATE' && kind !== 'ONTIME' && <>
+      {isSummaryReport(kind) && <div className="mt-3 rounded-lg border border-slate-200 bg-white px-4 py-2"><label className="flex items-center gap-2 text-sm font-bold text-slate-700"><input type="checkbox" checked={actualOnly} onChange={event => { setActualOnly(event.target.checked); setSupplier(''); }} className="h-4 w-4 accent-blue-600" />ไม่รวม NO DROP / CANCEL (เฉพาะเที่ยวที่มี Actual ETA)</label></div>}
+        {kind !== 'DWELL' && kind !== 'SUMMARY' && kind !== 'EARLY' && kind !== 'LATE' && kind !== 'ONTIME' && <>
       <div className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-5">{summary.map(([label, item]) => {
         const labelText = String(label);
         const accent = kind === 'SUMMARY'
@@ -835,7 +846,7 @@ export default function Report({ trucks, selectedDate = '' }: ReportProps) {
               <span className="inline-flex items-center gap-2 rounded-full border border-blue-200 bg-blue-50 px-3 py-1.5"><i className="h-2.5 w-2.5 rounded-full bg-blue-500 shadow-sm" />Early {summaryStatusCounts.EARLY} เที่ยว</span>
               <span className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5"><i className="h-2.5 w-2.5 rounded-full bg-emerald-500 shadow-sm" />On Plan {summaryStatusCounts.ONTIME} เที่ยว</span>
               <span className="inline-flex items-center gap-2 rounded-full border border-red-200 bg-red-50 px-3 py-1.5"><i className="h-2.5 w-2.5 rounded-full bg-red-500 shadow-sm" />Delay {summaryStatusCounts.LATE} เที่ยว</span>
-              <span className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-slate-100 px-3 py-1.5"><i className="h-2.5 w-2.5 rounded-full bg-slate-400 shadow-sm" />No Drop / Cancel {summaryStatusCounts.EXCLUDED} เที่ยว</span>
+              {!actualOnly && <span className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-slate-100 px-3 py-1.5"><i className="h-2.5 w-2.5 rounded-full bg-slate-400 shadow-sm" />No Drop / Cancel {summaryStatusCounts.EXCLUDED} เที่ยว</span>}
             </div></div>
           </div>
           <p className="px-6 pt-4 text-xs font-semibold text-slate-500">ช่วง On Plan: Plan ETA ลบ {toleranceMinutes} นาที ถึง Plan ETD บวก {toleranceMinutes} นาที</p>
