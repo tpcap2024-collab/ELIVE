@@ -7,7 +7,7 @@ import { gzip, gunzip } from 'node:zlib';
 
 const app = express();
 const PORT = Number(process.env.PORT || 10000);
-const API_VERSION = '101';
+const API_VERSION = '102';
 
 const RAW_APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL || '';
 const APPS_SCRIPT_URL = String(RAW_APPS_SCRIPT_URL)
@@ -437,11 +437,44 @@ function validateGpsPushBatch(body, now = Date.now()) {
   return {header,entries:Object.fromEntries(rows),batchMs};
 }
 // Register before the browser mutation-origin middleware; only these exact routes use machine HMAC.
+// V102: bootstrap only the daily plan, independent of GPS and Actual readiness.
+let gpsPlanBootstrapPromise = null;
+async function ensureGpsPlanBootstrap(date) {
+  const client = requireRedisClient();
+  const key = getGpsDailyPlanCacheKey(date);
+  const raw = await client.get(key);
+  if (raw) {
+    const plan = JSON.parse(raw);
+    if (Array.isArray(plan) && Array.isArray(plan[0])) return true;
+  }
+  if (gpsPlanBootstrapPromise) return false;
+  const lockKey = 'elive:gps:plan-bootstrap:' + date;
+  const token = randomUUID();
+  gpsPlanBootstrapPromise = (async () => {
+    if (!await client.set(lockKey, token, {NX:true, EX:900})) return false;
+    try {
+      if (await client.exists(APPS_SCRIPT_MUTATION_LOCK_KEY)) return false;
+      const existing = await client.get(key);
+      if (existing) {
+        const parsed = JSON.parse(existing);
+        if (Array.isArray(parsed) && Array.isArray(parsed[0])) return true;
+      }
+      const result = await getGpsWorkerDailyPlan(date,true);
+      if (!Array.isArray(result.plan) || !Array.isArray(result.plan[0])) throw new Error('GPS_BOOTSTRAP_INVALID_PLAN');
+      console.log(JSON.stringify({logType:'ELIVE_GPS_PLAN_BOOTSTRAP',event:'PLAN_CACHE_READY',date,rowCount:result.plan.length-1}));
+      return true;
+    } finally { await releaseRedisLock(client,lockKey,token); }
+  })();
+  try { return await gpsPlanBootstrapPromise; } finally { gpsPlanBootstrapPromise = null; }
+}
+function queueGpsPlanBootstrap(date) {
+  void ensureGpsPlanBootstrap(date).catch(error => console.warn(JSON.stringify({logType:'ELIVE_GPS_PLAN_BOOTSTRAP',event:'PLAN_CACHE_BOOTSTRAP_FAILED',date,error:getErrorMessage(error)})));
+}
 app.get('/api/gps/planned-plates', authorizeGpsPush, async (req,res)=>{
   try {
     const date=getBangkokDateText(new Date());
     const raw=await requireRedisClient().get(getGpsDailyPlanCacheKey(date));
-    if (!raw) return res.status(503).json({success:false,error:'Plan cache unavailable'});
+    if (!raw) { queueGpsPlanBootstrap(date); res.setHeader('Retry-After','60'); return res.status(503).json({success:false,error:'Plan cache warming',reason:'PLAN_CACHE_MISS'}); }
     const plan=JSON.parse(raw); if (!Array.isArray(plan)||!Array.isArray(plan[0])) throw new Error('Invalid plan cache');
     const c=getPlanColumnIndexes(plan); const project=findPlanColumnIndex(plan[0],['Project'],8);
     const plates=[...new Set(plan.slice(1).filter(r=>Array.isArray(r)&&parseSheetDateText(r[c.date])===date&&cleanText(r[project]).toUpperCase()==='INBOUND'&&cleanText(r[c.remark]).toUpperCase()!=='CANCEL').map(r=>normalizeLicensePlate(r[c.plate])).filter(Boolean))];
@@ -4048,6 +4081,9 @@ async function runGpsBackgroundCycle() {
       await writeGpsWorkerStatus(status);
       return status;
     }
+    if (GPS_PUSH_WORKER_ENABLED && operation.mode === 'ACTIVE') {
+      if (!await ensureGpsPlanBootstrap(operation.operationDate)) throw new Error('GPS_PLAN_BOOTSTRAP_PENDING');
+    }
     let realtimeSynchronization = await getVerifiedWorkerRealtime(operation.operationDate, operation.mode === 'ACTIVE');
     if (realtimeSynchronization.fallbackUsed || (realtimeSynchronization.source !== 'redis-worker-verified-actual' && (!realtimeSynchronization.synchronized || realtimeSynchronization.source !== 'google-apps-script-synchronizer'))) {
       throw new Error('GPS_FRESH_RESPONSE_UNAVAILABLE');
@@ -7435,6 +7471,8 @@ process.on('SIGINT', () => { void shutdown('SIGINT'); });
 async function startServer(){
   await initializeRedis();
   await maintainPendingStampSchedule(true);
+  const bootstrapOperation = getGpsOperationDecision(new Date());
+  if (GPS_PUSH_ENABLED && !bootstrapOperation.isSunday && bootstrapOperation.minuteOfDay >= 345 && bootstrapOperation.minuteOfDay < 1080) queueGpsPlanBootstrap(bootstrapOperation.operationDate);
   startGpsBackgroundWorker();
   startDailyPlanRetentionScheduler();
   if (SERVICE_MODE === 'worker') {
