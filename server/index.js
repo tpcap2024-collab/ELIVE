@@ -7,7 +7,7 @@ import { gzip, gunzip } from 'node:zlib';
 
 const app = express();
 const PORT = Number(process.env.PORT || 10000);
-const API_VERSION = '102';
+const API_VERSION = '103';
 
 const RAW_APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL || '';
 const APPS_SCRIPT_URL = String(RAW_APPS_SCRIPT_URL)
@@ -354,6 +354,8 @@ const GPS_PUSH_KEY = 'elive:gps:latest';
 // Explicit cutover switches. Default off; ingestion remains independent.
 const GPS_PUSH_READ_ENABLED = GPS_PUSH_ENABLED && process.env.GPS_PUSH_READ_ENABLED === 'true';
 const GPS_PUSH_WORKER_ENABLED = GPS_PUSH_READ_ENABLED && process.env.GPS_PUSH_WORKER_ENABLED === 'true';
+const GPS_ACTUAL_ONLY_SYNC_ENABLED = GPS_PUSH_WORKER_ENABLED && process.env.GPS_ACTUAL_ONLY_SYNC_ENABLED === 'true';
+const GPS_ACTUAL_ONLY_HEADER = ['GPS ID','\u0e17\u0e30\u0e40\u0e1a\u0e35\u0e22\u0e19\u0e23\u0e16','Latitude','Longitude','Speed','Heading','\u0e0a\u0e37\u0e48\u0e2d\u0e2a\u0e16\u0e32\u0e19\u0e35','GPS Time','Status','Received At'];
 async function readPushedGpsRows(now = Date.now(), displayOnly = false) {
   const raw = await requireRedisClient().get(GPS_PUSH_KEY);
   if (!raw) return null;
@@ -368,6 +370,9 @@ async function readPushedGpsRows(now = Date.now(), displayOnly = false) {
 async function overlayPushedGps(result, required = false) {
   let pushed;
   try { pushed = await readPushedGpsRows(Date.now(), !required); } catch (error) { if (required) throw error; }
+  if (GPS_ACTUAL_ONLY_SYNC_ENABLED && !required) {
+    return {...result,realtime:{...result.realtime,gps:pushed ? pushed.rows : [GPS_ACTUAL_ONLY_HEADER]},gpsSource:pushed?'redis-gps-push':'push-unavailable',gpsBatchAt:pushed?new Date(pushed.batchMs).toISOString():null};
+  }
   if (!pushed) {
     if (required) throw new Error('GPS_PUSH_FRESH_SNAPSHOT_UNAVAILABLE');
     return { ...result, gpsSource: 'legacy-fallback' };
@@ -1410,12 +1415,18 @@ async function synchronizeGpsWorkerRealtime({ requireFresh = false } = {}) {
         logType: 'ELIVE_GPS_REALTIME_SYNCHRONIZER',
         event: 'SYNC_STARTED',
       }));
-      const realtime = await requestAppsScriptGet('getGpsWorkerRealtime');
+      const action = GPS_ACTUAL_ONLY_SYNC_ENABLED ? 'getGpsWorkerActual' : 'getGpsWorkerRealtime';
+      const realtime = await requestAppsScriptGet(action);
+      if (GPS_ACTUAL_ONLY_SYNC_ENABLED) {
+        if (realtime.action !== action || !Array.isArray(realtime.actual?.[0]) || !String(realtime.actual[0][0] || '').trim()) throw new Error('GPS_ACTUAL_ONLY_RESPONSE_INVALID');
+        realtime.gps = [GPS_ACTUAL_ONLY_HEADER];
+      }
       const snapshot = await writeGpsWorkerRealtimeSnapshot(realtime);
       console.log(JSON.stringify({
         logType: 'ELIVE_GPS_REALTIME_SYNCHRONIZER',
         event: 'SYNC_COMPLETED',
         cachedAt: snapshot.cachedAt,
+        syncAction: action,
         actualRows: Math.max(0, snapshot.actual.length - 1),
         gpsRows: Math.max(0, snapshot.gps.length - 1),
       }));
@@ -2034,7 +2045,9 @@ function selectGroupWithOpenEtaTrip(groups, previousActiveCodeRun = null) {
   return locked || candidates[0];
 }
 async function resolveVehicleTrip(input, isInside, dataOverride = null, detectedGeofenceId = null) {
-  const truckResult = dataOverride ? { data: dataOverride, source: 'gps-worker-cycle' } : await getTruckDataWithCache(false);
+  const truckResult = dataOverride ? { data: dataOverride, source: 'gps-worker-cycle' } : GPS_ACTUAL_ONLY_SYNC_ENABLED
+    ? await getGpsWorkerCycleData(getBangkokDateText(input.gpsTime))
+    : await getTruckDataWithCache(false);
   const dateText = getBangkokDateText(input.gpsTime);
   const trips = buildTripsForPlate(truckResult.data, input.licensePlate, dateText);
   const storedCycle = await readVehicleCycleState(input.licensePlate);
@@ -5227,7 +5240,7 @@ async function recordAppsScriptGetCircuitFailure(action) {
 async function acquireAppsScriptGetLock(action) {
   const client = requireRedisClient();
   const token = randomUUID();
-  const isGpsRealtime = action === 'getGpsWorkerRealtime';
+  const isGpsRealtime = action === 'getGpsWorkerRealtime' || action === 'getGpsWorkerActual';
   if (isGpsRealtime) {
     await client.set(
       APPS_SCRIPT_GPS_WAITING_KEY,
@@ -6008,6 +6021,7 @@ app.get(['/health', '/api/health'], (req, res) => {
     },
     gpsDockMonitoring: {
       enabled: true,
+      gpsActualOnlySyncEnabled: GPS_ACTUAL_ONLY_SYNC_ENABLED,
       gpsPushReadEnabled: GPS_PUSH_READ_ENABLED,
       gpsPushWorkerEnabled: GPS_PUSH_WORKER_ENABLED,
       gpsPushWorkerRequiresFreshMainSnapshot: true,
@@ -6323,7 +6337,7 @@ app.get('/api/gps/snapshot-comparison', requireAuthentication, requirePermission
     if (!planRaw || !oldRaw || !pushRaw) return res.status(503).json({success:false,error:'SNAPSHOT_UNAVAILABLE',available:{plan:!!planRaw,legacy:!!oldRaw,push:!!pushRaw}});
     const plan=JSON.parse(planRaw), old=await decodeRealtimeSnapshot(oldRaw), push=JSON.parse(pushRaw);
     if (!Array.isArray(plan)||!Array.isArray(plan[0])||!Array.isArray(old.gps)||!Array.isArray(old.gps[0])||!push.entries||typeof push.entries!=='object'||Array.isArray(push.entries)) throw new Error('INVALID_SNAPSHOT');
-    return res.json({success:true,version:API_VERSION,date,readOnly:true, legacyCachedAt:old.cachedAt||null,pushBatchAt:Number.isFinite(push.batchMs)?new Date(push.batchMs).toISOString():null,pushBatchFresh:Number.isFinite(push.batchMs)&&push.batchMs<=now+30000&&now-push.batchMs<=300000, ...compareGpsSnapshots(plan,old.gps,push,date,now)});
+    return res.json({success:true,version:API_VERSION,date,readOnly:true, legacyComparisonAvailable:!GPS_ACTUAL_ONLY_SYNC_ENABLED,legacyCachedAt:GPS_ACTUAL_ONLY_SYNC_ENABLED?null:old.cachedAt||null,pushBatchAt:Number.isFinite(push.batchMs)?new Date(push.batchMs).toISOString():null,pushBatchFresh:Number.isFinite(push.batchMs)&&push.batchMs<=now+30000&&now-push.batchMs<=300000, ...compareGpsSnapshots(plan,GPS_ACTUAL_ONLY_SYNC_ENABLED?[GPS_ACTUAL_ONLY_HEADER]:old.gps,push,date,now)});
   } catch {return res.status(503).json({success:false,error:'GPS_COMPARISON_UNAVAILABLE'});}
 });
 
@@ -6818,6 +6832,11 @@ app.delete('/api/plans/:codeRun', requireAuthentication, requirePermission('MANA
 });
 
 async function reconcileManualStampSiteGroup(trip, dailyPlan, realtime) {
+  if (GPS_ACTUAL_ONLY_SYNC_ENABLED) {
+    const pushed = await readPushedGpsRows();
+    if (!pushed) return {evaluated:false,reason:'GPS_PUSH_FRESH_SNAPSHOT_UNAVAILABLE',queuedNoWorkCount:0};
+    realtime = {...realtime,gps:pushed.rows};
+  }
   const data = {
     plan: Array.isArray(dailyPlan?.plan) ? dailyPlan.plan : [],
     actual: Array.isArray(realtime?.actual) ? realtime.actual : [],
