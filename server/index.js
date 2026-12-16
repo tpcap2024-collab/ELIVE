@@ -7,7 +7,7 @@ import { gzip, gunzip } from 'node:zlib';
 
 const app = express();
 const PORT = Number(process.env.PORT || 10000);
-const API_VERSION = '103';
+const API_VERSION = '104';
 
 const RAW_APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL || '';
 const APPS_SCRIPT_URL = String(RAW_APPS_SCRIPT_URL)
@@ -1225,9 +1225,18 @@ async function getGpsWorkerDailyPlan(dateText, forceRefresh = false) {
       }
     }
   }
+  const revision = PLAN_REMARK_WRITE_THROUGH_ENABLED ? String(await client.get(GPS_WORKER_PLAN_REVISION_KEY) || '0') : null;
   const response = await requestAppsScriptGet('getGpsWorkerDailyPlan', { date: dateText });
   const plan = Array.isArray(response?.plan) ? response.plan : [];
-  await client.set(cacheKey, JSON.stringify(plan), { EX: GPS_DAILY_PLAN_CACHE_TTL_SECONDS });
+  if (revision === null) {
+    await client.set(cacheKey, JSON.stringify(plan), { EX: GPS_DAILY_PLAN_CACHE_TTL_SECONDS });
+  } else {
+    const saved = await client.eval(`
+      if redis.call('EXISTS', KEYS[1]) == 1 or (redis.call('GET', KEYS[2]) or '0') ~= ARGV[1] then return 0 end;
+      redis.call('SET', KEYS[3], ARGV[2], 'EX', ARGV[3]); return 1;
+    `, {keys:[APPS_SCRIPT_MUTATION_LOCK_KEY,GPS_WORKER_PLAN_REVISION_KEY,cacheKey],arguments:[revision,JSON.stringify(plan),String(GPS_DAILY_PLAN_CACHE_TTL_SECONDS)]});
+    if (Number(saved) !== 1) throw new Error('GPS_WORKER_PLAN_CHANGED');
+  }
   return { plan, source: 'google-apps-script' };
 }
 async function refreshGpsWorkerDailyPlanCache(dateText) {
@@ -5386,15 +5395,62 @@ async function requestAppsScriptGet(action, parameters = {}) {
  * Mutation requests are sent once only. Do not retry automatically because
  * the first request may already have changed Google Sheets successfully.
  */
+// V104: opt-in, Sheets remains authoritative. Never promote a cache to verified status.
+const PLAN_REMARK_WRITE_THROUGH_ENABLED = process.env.PLAN_REMARK_WRITE_THROUGH_ENABLED === 'true';
+const PLAN_REMARK_ACTIONS = new Set(['cancelPlan', 'restorePlan']);
+function makePlanRemarkCachePatch(raw, date, codeRun, previousRemark, remark) {
+  const rows = JSON.parse(raw);
+  if (!Array.isArray(rows) || !Array.isArray(rows[0])) return null;
+  const c = getPlanColumnIndexes(rows);
+  const matches = rows.slice(1).filter(row => Array.isArray(row) && cleanText(row[c.code]).toUpperCase() === codeRun);
+  if (matches.length !== 1) return null;
+  const row = matches[0];
+  if (row.length <= c.remark || parseSheetDateText(row[c.date]) !== date || (cleanText(row[c.remark]).toUpperCase() || 'REGULAR') !== previousRemark) return null;
+  row[c.remark] = remark;
+  return JSON.stringify(rows);
+}
+async function applyConfirmedPlanRemark(lock, action, payload, data) {
+  const codeRun = normalizeCodeRun(payload.codeRun);
+  const date = validateDateText(data.planDate, 'planDate');
+  const remark = cleanText(data.remark).toUpperCase();
+  const previous = cleanText(data.previousRemark).toUpperCase();
+  const expected = action === 'cancelPlan' ? 'CANCEL' : payload.restoreAs;
+  if (data.success !== true || cleanText(data.codeRun).toUpperCase() !== codeRun || remark !== expected || !previous) return false;
+  const key = getGpsDailyPlanCacheKey(date);
+  const raw = await lock.client.get(key);
+  if (!raw) return false;
+  const next = makePlanRemarkCachePatch(raw, date, codeRun, previous, remark);
+  if (!next) return false;
+  const changed = await lock.client.eval(`
+    local lock = redis.call('GET', KEYS[1]);
+    if not lock or cjson.decode(lock).token ~= ARGV[1] then return 0 end;
+    if redis.call('GET', KEYS[2]) ~= ARGV[2] then return 0 end;
+    if redis.call('PTTL', KEYS[2]) <= 0 then return 0 end;
+    redis.call('SET', KEYS[2], ARGV[3], 'KEEPTTL');
+    return 1;
+  `, { keys: [APPS_SCRIPT_MUTATION_LOCK_KEY, key], arguments: [lock.token, raw, next] });
+  return Number(changed) === 1;
+}
+async function reconcilePlanRemarkCache(lock, action, payload, data) {
+  let patched = false;
+  try { if (data) patched = await applyConfirmedPlanRemark(lock, action, payload, data); }
+  catch (error) { console.warn('Plan remark cache patch skipped:', getErrorMessage(error)); }
+  clearTruckCache();
+  if (!patched) await clearGpsWorkerDailyPlanCache();
+  console.log(JSON.stringify({ logType:'ELIVE_PLAN_REMARK_CACHE', action, event:patched?'CACHE_PATCHED':'CACHE_INVALIDATED' }));
+}
 async function requestAppsScriptPost(action, payload = {}, timeoutMilliseconds = APPS_SCRIPT_TIMEOUT_MS) {
   validateAppsScriptUrl();
   let mutationLock = null;
+  const patchRemark = PLAN_REMARK_WRITE_THROUGH_ENABLED && PLAN_REMARK_ACTIONS.has(action);
+  let postDispatched = false;
+  let confirmedResult = null;
   try {
     mutationLock = await acquireAppsScriptMutationLock(action);
     // Invalidate before sending any mutation, including uncertain/failed writes.
     await mutationLock.client.incr(GPS_WORKER_ACTUAL_REVISION_KEY);
     await mutationLock.client.del(GPS_WORKER_ACTUAL_KEY);
-    if (GPS_WORKER_PLAN_CACHE_ENABLED && GPS_WORKER_PLAN_MUTATIONS.has(action)) await mutationLock.client.incr(GPS_WORKER_PLAN_REVISION_KEY);
+    if ((GPS_WORKER_PLAN_CACHE_ENABLED || PLAN_REMARK_WRITE_THROUGH_ENABLED) && GPS_WORKER_PLAN_MUTATIONS.has(action)) await mutationLock.client.incr(GPS_WORKER_PLAN_REVISION_KEY);
     await waitForAppsScriptGetQueueToDrain();
     await wait(APPS_SCRIPT_POST_SETTLE_MS);
     console.log(JSON.stringify({
@@ -5405,6 +5461,7 @@ async function requestAppsScriptPost(action, payload = {}, timeoutMilliseconds =
     console.log(`Calling Apps Script POST ${action}, single attempt`);
     const signedPayload = JSON.parse(JSON.stringify({ action, ...payload }));
     const auth = createAppsScriptSignature('POST', action, signedPayload);
+    postDispatched = true;
     const response = await fetchWithTimeout(
       APPS_SCRIPT_URL,
       {
@@ -5426,6 +5483,7 @@ async function requestAppsScriptPost(action, payload = {}, timeoutMilliseconds =
     }
     const data = parseJsonText(responseText, `Google Apps Script ${action} returned invalid JSON.`);
     validateAppsScriptResponse(data, action);
+    confirmedResult = data;
     recordAppsScriptSuccess();
     return data;
   } catch (error) {
@@ -5435,9 +5493,12 @@ async function requestAppsScriptPost(action, payload = {}, timeoutMilliseconds =
   } finally {
     if (mutationLock) {
       await wait(APPS_SCRIPT_POST_SETTLE_MS).catch(() => {});
-      if (GPS_WORKER_PLAN_CACHE_ENABLED && GPS_WORKER_PLAN_MUTATIONS.has(action)) {
+      if ((GPS_WORKER_PLAN_CACHE_ENABLED || PLAN_REMARK_WRITE_THROUGH_ENABLED) && GPS_WORKER_PLAN_MUTATIONS.has(action)) {
         await mutationLock.client.incr(GPS_WORKER_PLAN_REVISION_KEY).catch(error => console.error('Worker plan revision invalidation failed:', getErrorMessage(error)));
       }
+      try {
+        if (patchRemark && postDispatched) await reconcilePlanRemarkCache(mutationLock, action, payload, confirmedResult);
+      } finally {
       await releaseAppsScriptMutationLock(mutationLock).catch(error => {
         console.error('Unable to release Apps Script POST lock:', getErrorMessage(error));
       });
@@ -5446,6 +5507,7 @@ async function requestAppsScriptPost(action, payload = {}, timeoutMilliseconds =
         event: 'POST_LOCK_RELEASED',
         action,
       }));
+      }
     }
   }
 }
@@ -7028,8 +7090,10 @@ app.post('/api/plans/:codeRun/cancel', requireAuthentication, requirePermission(
   try {
     const codeRun = normalizeCodeRun(req.params.codeRun);
     const result = await requestAppsScriptPost('cancelPlan', { codeRun });
-    clearTruckCache();
-    await clearGpsWorkerDailyPlanCache();
+    if (!PLAN_REMARK_WRITE_THROUGH_ENABLED) {
+      clearTruckCache();
+      await clearGpsWorkerDailyPlanCache();
+    }
     return res.status(200).json(result);
   } catch (error) {
     return sendRouteError(res, error, 'Unable to cancel Plan.');
@@ -7050,8 +7114,10 @@ app.post('/api/plans/:codeRun/restore', requireAuthentication, requirePermission
       restoreAs,
     });
 
-    clearTruckCache();
-    await clearGpsWorkerDailyPlanCache();
+    if (!PLAN_REMARK_WRITE_THROUGH_ENABLED) {
+      clearTruckCache();
+      await clearGpsWorkerDailyPlanCache();
+    }
     return res.status(200).json(result);
   } catch (error) {
     return sendRouteError(res, error, 'Unable to restore Plan.');
